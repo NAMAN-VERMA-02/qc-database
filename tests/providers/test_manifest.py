@@ -77,7 +77,7 @@ def test_read_manifest_cache_miss_for_deeply_nested_json(tmp_path):
     assert read_manifest(manifest) == (None, {})
 
 
-@pytest.mark.parametrize("missing_field", ["identity", "files"])
+@pytest.mark.parametrize("missing_field", ["schema", "identity", "files"])
 def test_read_manifest_cache_miss_for_missing_field(tmp_path, missing_field):
     """A manifest missing either required field is a cache miss."""
     manifest = tmp_path / "manifest.json"
@@ -90,6 +90,37 @@ def test_read_manifest_cache_miss_for_missing_field(tmp_path, missing_field):
     manifest.write_text(json.dumps(data), encoding="utf-8")
 
     assert read_manifest(manifest) == (None, {})
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_value"),
+    [
+        ("schema", MANIFEST_SCHEMA + 1),
+        ("schema", True),
+        ("schema", 1.0),
+        ("identity", None),
+        ("identity", "0" * 63),
+        ("identity", "z" * 64),
+        ("files", []),
+        ("files", {"a.dat": "invalid entry"}),
+        ("files", {"a.dat": {"url": "https://example.invalid/a.dat"}}),
+    ],
+)
+def test_read_manifest_cache_miss_for_invalid_metadata(tmp_path, field, invalid_value):
+    """Test that read_manifest returns a cache miss when the manifest has invalid metadata."""
+    manifest = tmp_path / "manifest.json"
+    data = {"schema": MANIFEST_SCHEMA, "identity": "0" * 64, "files": {}}
+    data[field] = invalid_value
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    assert read_manifest(manifest) == (None, {})
+
+
+def test_read_manifest_propagates_read_errors(tmp_path):
+    """Test that read_manifest raises internal errors when reading the manifest fails"""
+    # read manifest that is a directory instead of a file to raise an OSError
+    with pytest.raises(OSError):
+        read_manifest(tmp_path)
 
 
 def test_read_manifest_cache_miss_for_file_and_directory_conflict(tmp_path):
