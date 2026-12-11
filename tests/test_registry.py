@@ -24,6 +24,18 @@ def test_from_toml():
     assert registry.datasets == expected
 
 
+def test_from_toml_requires_datasets_table():
+    """When present, the top-level datasets value must be a TOML table."""
+    with pytest.raises(ValueError, match="'datasets' must be a TOML table"):
+        DatasetRegistry.from_toml("datasets = 1")
+
+
+def test_from_toml_requires_table_for_each_dataset():
+    """Test that each dataset in a TOML registry must be a table."""
+    with pytest.raises(ValueError, match="Dataset 'slater' must be a TOML table"):
+        DatasetRegistry.from_toml("datasets.slater = 1")
+
+
 def test_raise_equivalent_dataset_names():
     """Test that a ValueError is raised when two dataset names differ only in letter case."""
     name1, name2 = "nist", "NIST"
