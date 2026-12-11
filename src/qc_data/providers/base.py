@@ -188,7 +188,10 @@ class BaseProvider(ABC):
             The cache directory, download information for each file, and the sorted paths relative
             to the dataset. If ``path`` is a file, only that path.
         """
-        dataset_info, cache_dir, db_identity = self._get_dataset_info(name)
+        dataset_info, cache_dir, db_identity = self._get_dataset_info(name, include_identity=True)
+        # dataset identity is needed to check if the cached manifest is still valid
+        if db_identity is None:
+            raise ValueError(f"Could not compute identity for dataset {name!r}")
         # if cached manifest matches current dataset identity, use it to list
         manifest = cache_dir / MANIFEST_PATH
         cached_db_identity, cached_files2urls = read_manifest(manifest)
@@ -262,19 +265,23 @@ class BaseProvider(ABC):
             if not any(folder.iterdir()):
                 folder.rmdir()
 
-    def _get_dataset_info(self, name: str) -> tuple[dict, Path, str]:
-        """Retrieve the dataset information, its cache directory, and its identity.
+    def _get_dataset_info(
+        self, name: str, *, include_identity: bool = True
+    ) -> tuple[dict, Path, str | None]:
+        """Retrieve the dataset settings, cache directory, and optional identity.
 
         Parameters
         ----------
         name : str
             Dataset name in the provider's registry.
+        include_identity : bool, optional
+            Compute the identity from the current registry settings. Defaults to True.
 
         Returns
         -------
-        tuple[dict, Path, str]
-            A tuple with the dataset information as a dictionary, the cache directory
-            path, and the dataset identity, in that order.
+        tuple[dict, Path, str | None]
+            A tuple with the dataset information as a dictionary, the cache directory path, and the
+            dataset identity, in that order. If ``include_identity`` is False, the identity is None.
         """
         dataset = self.registry.datasets[name]
         if not is_valid_path_component(name):
@@ -285,7 +292,7 @@ class BaseProvider(ABC):
             raise ValueError(
                 f"Dataset {name!r} needs provider {declared!r}, current provider is {self.provider!r}"
             )
-        db_identity = self._dataset_identity(name, dataset)
+        db_identity = self._dataset_identity(name, dataset) if include_identity else None
 
         cache_dir = self.cache_root / name
         manifest = cache_dir / MANIFEST_PATH
