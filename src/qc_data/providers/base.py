@@ -145,6 +145,8 @@ class BaseProvider(ABC):
         ------
         FileNotFoundError
             If ``path`` is not a file or folder of the dataset.
+        OSError
+            If a directory occupies a selected file's path or a file blocks a parent directory.
         """
         cache_dir, files2urls, file_paths = self._sync_cache_and_list_paths(name, path, recursive)
         # keep only requested files, skip directories returned by list_paths
