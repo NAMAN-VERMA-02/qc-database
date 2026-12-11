@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import stat
 from abc import ABC, abstractmethod
+from contextlib import suppress
 from pathlib import Path
 from typing import final
 
@@ -13,7 +14,13 @@ import pooch
 from pooch.hashes import hash_matches
 
 from ..registry import DatasetRegistry
-from .kernels import FileDownloadInfo, is_valid_path_component, list_paths, validate_paths
+from .kernels import (
+    FileDownloadInfo,
+    is_valid_path_component,
+    list_paths,
+    remove_empty_folders,
+    validate_paths,
+)
 from .manifest import MANIFEST_PATH, dataset_identity, read_manifest, write_manifest
 
 
@@ -167,6 +174,85 @@ class BaseProvider(ABC):
                 raise ValueError(f"Could not download {entry!r} from dataset {name!r}.") from error
         return local_paths
 
+    @final
+    def delete(self, name: str, path: str = "") -> list[Path]:
+        """Delete cached files listed in the manifest and prune empty parent directories.
+
+        Deletion works offline using the version recorded in the saved manifest. It checks
+        that the dataset is registered with this provider without comparing the current
+        registry identity with the saved identity. Listed files under the requested path
+        are removed even if locally edited. Missing files, directories found where the
+        manifest lists a file, and paths that cross a symlink below the dataset directory
+        are skipped.
+
+        Parameters
+        ----------
+        name : str
+            Dataset name in the provider's registry.
+        path : str, optional
+            File or folder relative to the dataset root. Defaults to the whole dataset,
+            which also removes the manifest.
+
+        Returns
+        -------
+        list[Path]
+            Local paths of the files deleted, in sorted order. A missing or invalid manifest returns
+            an empty list.
+
+        Raises
+        ------
+        KeyError
+            If the registry has no dataset called ``name``.
+        ValueError
+            If the dataset name is invalid or the dataset belongs to another provider.
+        FileNotFoundError
+            If a valid manifest lists no file at or below the requested nonempty ``path``.
+        OSError
+            If the manifest or its parent directory is a symlink, the manifest cannot
+            be read, or a file cannot be deleted. If deleting a file fails, the
+            manifest is kept so deletion can be retried.
+        """
+        # skip identity check with _get_dataset_info so deletion works even if registry changes
+        # A missing required setting would raise ValueError otherwise.
+        _, cache_dir, _ = self._get_dataset_info(name, include_identity=False)
+        manifest = cache_dir / MANIFEST_PATH
+        identity, files = read_manifest(manifest)
+        # If invalid or missing manifest do not delete anything
+        if identity is None:
+            return []
+
+        path = path.strip("/")
+        deleted = []
+        for entry in list_paths(files, path, recursive=True):
+            current_path = cache_dir
+            try:
+                # for a given entry navigate from the cache root to its path, checking for symlinks
+                for path_component in entry.split("/"):
+                    current_path = current_path / path_component
+                    # if path is a symlink, skip the entry
+                    mode = current_path.lstat().st_mode
+                    if stat.S_ISLNK(mode):
+                        break
+                # for didnt break, process the entry
+                else:
+                    if stat.S_ISDIR(mode):
+                        continue
+                    current_path.unlink()
+                    deleted.append(current_path)
+                    # go up from deleted file to dataset cache root, removing if folder is empty
+                    with suppress(OSError):
+                        remove_empty_folders(cache_dir / parent for parent in Path(entry).parents)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+
+        # No path given means whole-dataset deletionloop above deleted all cached files.
+        # Now delete the manifest and prune its empty parent folders.
+        if not path:
+            manifest.unlink(missing_ok=True)
+            with suppress(OSError):
+                remove_empty_folders(cache_dir / parent for parent in MANIFEST_PATH.parents)
+        return deleted
+
     def _sync_cache_and_list_paths(
         self, name: str, path: str, recursive: bool
     ) -> tuple[Path, dict[str, FileDownloadInfo], list[str]]:
@@ -261,9 +347,7 @@ class BaseProvider(ABC):
                     path.unlink()
 
         # removing children first lets us remove their newly empty parents
-        for folder in reversed(folders_to_check_for_removal):
-            if not any(folder.iterdir()):
-                folder.rmdir()
+        remove_empty_folders(reversed(folders_to_check_for_removal))
 
     def _get_dataset_info(
         self, name: str, *, include_identity: bool = True
