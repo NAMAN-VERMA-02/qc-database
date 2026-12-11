@@ -6,3 +6,10 @@ __pycache__/
 build/
 dist/
 .venv/
+
+# Downloads made by the example notebooks
+/qc_data_cache/
+examples/qc_data_cache/
+
+# Jupyter notebook checkpoints
+.ipynb_checkpoints/
