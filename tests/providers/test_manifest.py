@@ -9,6 +9,7 @@ import pytest
 from qc_data.providers.kernels import FileDownloadInfo
 from qc_data.providers.manifest import (
     MANIFEST_SCHEMA,
+    _typed,
     dataset_identity,
     read_manifest,
     write_manifest,
@@ -50,6 +51,12 @@ def test_dataset_identity_changes_with_provider():
 def test_dataset_identity_ignores_key_order(before, after):
     """Test that the order of settings in a table does not affect the dataset identity."""
     assert dataset_identity("provider", before) == dataset_identity("provider", after)
+
+
+def test_typed_rejects_none():
+    """Test that _typed raises a TypeError when passed not a valid TOML type."""
+    with pytest.raises(TypeError, match="Can't encode None of type NoneType"):
+        _typed(None)
 
 
 @pytest.mark.parametrize(
