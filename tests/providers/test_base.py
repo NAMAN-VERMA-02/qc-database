@@ -120,6 +120,17 @@ def test_subclass_requires_get_download_links(tmp_path):
         IncompleteProvider(DatasetRegistry(), tmp_path)
 
 
+def test_list_rejects_missing_dataset_identity(tmp_path, monkeypatch):
+    """Test that list raises ValueError when _dataset_identity returns None."""
+    registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["a.dat"]}})
+    # Mock the provider to return None for _dataset_identity
+    provider = StaticProvider(registry, tmp_path)
+    monkeypatch.setattr(provider, "_dataset_identity", Mock(return_value=None))
+
+    with pytest.raises(ValueError, match="Could not compute identity for dataset 'sample'"):
+        provider.list("sample")
+
+
 def test_sync_checks_paths_before_cache_write(tmp_path):
     """Test that an invalid path anywhere in the remote listing prevents the first cache write."""
     # "bad/" names a folder, not a file, and is rejected even when only "data/a.dat" is requested
