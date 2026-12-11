@@ -1,7 +1,8 @@
 """Kernel functions for QC-Data providers."""
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from string import hexdigits
 
 # Top-level folder with qc-data's own files (the manifest) in each dataset cache directory
@@ -48,6 +49,25 @@ class FileDownloadInfo:
             f"Invalid checksum {self.checksum!r}: expected 'md5:<hex digest>' or "
             "'sha256:<hex digest>'"
         )
+
+
+def remove_empty_folders(folders: Iterable[Path]) -> None:
+    """Remove empty directories in the supplied order, skipping symlinks and nonempty folders.
+
+    Parameters
+    ----------
+    folders : iterable of Path
+        Candidate directories, with children before their parents.
+
+    Raises
+    ------
+    OSError
+        If an empty directory cannot be removed or a candidate cannot be inspected.
+    """
+    for folder in folders:
+        if folder.is_symlink() or any(folder.iterdir()):
+            continue
+        folder.rmdir()
 
 
 def list_paths(

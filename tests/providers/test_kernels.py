@@ -8,8 +8,35 @@ from qc_data.providers.kernels import (
     FileDownloadInfo,
     is_valid_path_component,
     list_paths,
+    remove_empty_folders,
     validate_paths,
 )
+
+
+def test_remove_empty_folders(tmp_path):
+    """Prune selected empty directories and keep nonempty folders, links, and unlisted folders."""
+    # empty nested directory
+    nested = tmp_path / "data" / "empty"
+    nested.mkdir(parents=True)
+    # nonempty directory
+    nonempty = tmp_path / "results"
+    nonempty.mkdir()
+    output = nonempty / "output.dat"
+    output.touch()
+    # symlink to an unlisted directory
+    unlisted = tmp_path / "other"
+    unlisted.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(unlisted, target_is_directory=True)
+
+    remove_empty_folders([nonempty, link, nested, nested.parent])
+
+    # Test that empty directories are removed
+    assert not nested.parent.exists()
+    # Test that nonempty directories, symlinks, and unlisted directories are preserved
+    assert output.is_file()
+    assert link.is_symlink()
+    assert unlisted.is_dir()
 
 
 def test_list_paths_expected_returns():
