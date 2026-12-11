@@ -344,6 +344,91 @@ def test_fetch_rejects_bad_checksum_and_allows_retry(tmp_path, monkeypatch):
     assert cached_file.read_bytes() == content
 
 
+def test_delete_uses_saved_manifest_after_registry_changes(tmp_path):
+    """Test that delete uses the saved manifest even if the registry has changed."""
+    settings = {"provider": "static", "paths": ["data/a.dat", "b.dat", "unfetched.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    # create cache manifest by listing the dataset
+    provider.list("sample")
+    # make files in cache to be deleted an not-in-manifest file
+    cache_dir = tmp_path / "sample"
+    (cache_dir / "data").mkdir()
+    edited = cache_dir / "data/a.dat"
+    edited.write_bytes(b"local edit")
+    cached = cache_dir / "b.dat"
+    cached.touch()
+    client_file = cache_dir / "converted.npz"
+    client_file.touch()
+
+    # remove the "paths" setting from the registry to simulate a change in the dataset's settings
+    del provider.registry.datasets["sample"]["paths"]
+    with pytest.raises(FileNotFoundError, match="missing"):
+        provider.delete("sample", "missing")
+
+    assert provider.delete("sample", "data") == [edited]
+    assert not edited.parent.exists()
+    # manifest exists after deleting a folder
+    assert (cache_dir / MANIFEST_PATH).is_file()
+    # delete dataset, deletes cached files and manifest
+    assert provider.delete("sample") == [cached]
+    assert list(cache_dir.iterdir()) == [client_file]
+    assert provider.delete("sample") == []
+
+
+def test_delete_skips_symlinks_and_directories_at_listed_paths(tmp_path):
+    """Test that delete skips symlinks and directories at listed paths, but prunes empty folders."""
+    settings = {"provider": "static", "paths": ["link", "folder/a.dat", "output"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    # create cache manifest by listing the dataset
+    provider.list("sample")
+    # make a symlink and a directory at the listed paths, and a file in the output folder
+    cache_dir = tmp_path / "sample"
+    outside = tmp_path / "a.dat"
+    outside.touch()
+    (cache_dir / "link").symlink_to(outside)
+    (cache_dir / "folder").symlink_to(tmp_path, target_is_directory=True)
+    (cache_dir / "output").mkdir()
+
+    # all are symlinks or files inside symlinks, so delete should skip them and return an empty list
+    assert provider.delete("sample") == []
+    assert (cache_dir / "link").is_symlink()
+    assert (cache_dir / "folder").is_symlink()
+    assert outside.is_file()
+    assert (cache_dir / "output").is_dir()
+
+
+def test_delete_can_retry_after_a_file_error(tmp_path, monkeypatch):
+    """Test that delete can retry after a file deletion error"""
+    settings = {"provider": "static", "paths": ["a.dat", "b.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    # create cache manifest by listing the dataset
+    provider.list("sample")
+    cache_dir = tmp_path / "sample"
+    first, second = cache_dir / "a.dat", cache_dir / "b.dat"
+    first.touch()
+    second.touch()
+
+    # needed to avoid recursion of Path.unlink when monkeypatching it
+    original_unlink = Path.unlink
+
+    def fail_on_second(path):
+        if path == second:
+            raise PermissionError("cannot delete b.dat")
+        original_unlink(path)
+
+    # patch Path.unlink to raise a PermissionError on the second file, simulating a deletion error
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_on_second)
+        # run delete with patched ulink
+        with pytest.raises(PermissionError, match="cannot delete b.dat"):
+            provider.delete("sample")
+    assert not first.exists()
+    assert (cache_dir / MANIFEST_PATH).is_file()
+    # retry delete should (with regular unlink) remove the remaining file and the manifest
+    assert provider.delete("sample") == [second]
+    assert not cache_dir.exists()
+
+
 def test_sync_reuses_matching_manifest_without_remote_lookup(tmp_path, monkeypatch):
     """Test that a matching identity manifest is reused without a remote metadata lookup."""
     settings = {"provider": "static", "paths": ["a.dat"]}
