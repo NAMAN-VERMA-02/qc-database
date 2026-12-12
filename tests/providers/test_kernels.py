@@ -70,6 +70,7 @@ def test_list_paths_raises_on_string():
         pytest.param(["data", "dataset/a.csv"], id="shared-partial-name"),
         pytest.param([".qc-data-backup/info"], id="shared-partial-name-with-reserved"),
         pytest.param(["my file.dat", ".hidden", "data/.QC-DATA"], id="unusual-valid-names"),
+        pytest.param(["café.csv", "cafe.csv", "data/cafe\u0301.csv"], id="distinct-unicode-paths"),
         pytest.param([], id="empty-collection"),
     ],
 )
@@ -94,9 +95,32 @@ def test_validate_paths_on_valid_input(file_paths):
             ["H.dat", "h.dat"], ValueError, "collide case-insensitively", id="file-case-clash"
         ),
         pytest.param(
+            ["café.csv", "cafe\u0301.csv"], ValueError, "collide", id="unicode-file-clash"
+        ),
+        pytest.param(
             ["x/D/a", "x/d/b"], ValueError, "collide case-insensitively", id="nested-case-clash"
         ),
+        pytest.param(
+            ["x/café/a", "x/cafe\u0301/b"], ValueError, "collide", id="unicode-folder-clash"
+        ),
         pytest.param(["Data", "data/sub/a"], ValueError, "parent folder", id="file-as-ancestor"),
+        pytest.param(["aux/data.csv"], ValueError, "Invalid dataset path", id="device-as-folder"),
+        pytest.param(
+            ["café", "cafe\u0301/sub/a"], ValueError, "parent folder", id="unicode-file-as-ancestor"
+        ),
+        # Case folding turns the combining mark U+0345 into a letter, so reorder the marks first.
+        pytest.param(
+            ["\u03b1\u0345\u0301.csv", "\u03b1\u0301\u0345.csv"],
+            ValueError,
+            "collide",
+            id="file-clash-normalize-before-casefold",
+        ),
+        pytest.param(
+            ["\u03b1\u0345\u0301/a", "\u03b1\u0301\u0345/b"],
+            ValueError,
+            "collide",
+            id="folder-clash-normalize-before-casefold",
+        ),
     ],
 )
 def test_validate_paths_raises(file_paths, expected_error, message):
@@ -110,6 +134,8 @@ def test_validate_paths_raises(file_paths, expected_error, message):
         pytest.param("a.csv", True, id="filename"),
         pytest.param(".hidden", True, id="hidden-file"),
         pytest.param("a..b", True, id="filename-with-double-dots"),
+        pytest.param("console.csv", True, id="device-name-prefix"),
+        pytest.param("COM10.csv", True, id="two-digit-port"),
         pytest.param("", False, id="empty-string"),
         pytest.param(".", False, id="current-directory"),
         pytest.param("..", False, id="parent-directory"),
@@ -117,6 +143,21 @@ def test_validate_paths_raises(file_paths, expected_error, message):
         pytest.param(r"a\b", False, id="backslash"),
         pytest.param("a:b", False, id="colon in name"),
         pytest.param("a\0b", False, id="nul character"),
+        pytest.param("a?.csv", False, id="question-mark"),
+        pytest.param("a*.csv", False, id="asterisk"),
+        pytest.param('a".csv', False, id="double-quote"),
+        pytest.param("a<.csv", False, id="less-than"),
+        pytest.param("a>.csv", False, id="greater-than"),
+        pytest.param("a|.csv", False, id="pipe"),
+        pytest.param("a\x1fb", False, id="control-character"),
+        pytest.param("CON", False, id="device-name"),
+        pytest.param("nul.tar.gz", False, id="device-with-extensions"),
+        pytest.param("PrN .txt", False, id="space-before-device-extension"),
+        pytest.param("conin$", False, id="console-input"),
+        pytest.param("CONOUT$.log", False, id="console-output"),
+        pytest.param("com1.csv", False, id="serial-port"),
+        pytest.param("LPT9", False, id="printer-port"),
+        pytest.param("LPT².csv", False, id="superscript-port"),
         pytest.param("a.dat.", False, id="trailing-dot"),
         pytest.param("a.dat ", False, id="trailing-space"),
     ],
