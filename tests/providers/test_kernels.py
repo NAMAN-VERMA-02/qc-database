@@ -97,6 +97,13 @@ def test_validate_paths_on_valid_input(file_paths):
         pytest.param(
             ["café.csv", "cafe\u0301.csv"], ValueError, "collide", id="unicode-file-clash"
         ),
+        # NFC followed by case folding gives different keys for these two accented iotas.
+        pytest.param(
+            ["\u0399\u0308\u0301.csv", "\u03b9\u0308\u0301.csv"],
+            ValueError,
+            "collide",
+            id="accented-iota-file-case-clash",
+        ),
         pytest.param(
             ["x/D/a", "x/d/b"], ValueError, "collide case-insensitively", id="nested-case-clash"
         ),

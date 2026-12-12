@@ -4,6 +4,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from string import hexdigits
+from unicodedata import normalize
 
 # Top-level folder with qc-data's own files (the manifest) in each dataset cache directory
 RESERVED_DIR = ".qc-data"
@@ -133,9 +134,10 @@ def validate_paths(file_paths: Collection[str]) -> None:
     """Check that every file path of a collection can be saved safely in cache directory.
 
     Each path must name a file and be relative, with no empty components, ``.``, or ``..``. Paths
-    cannot contain backslashes, colons, or NUL, and no component can end with a dot or a space,
-    as Windows drops it. Files cannot be in the reserved :const:`RESERVED_DIR` folder. Paths are
-    compared case-insensitively, so the cache looks the same on every file system.
+    cannot contain backslashes, colons, NUL, or other Windows-reserved characters. No component
+    can end with a dot or a space, as Windows drops it, or be a Windows device name such as ``CON``
+    or ``NUL.txt``. Files cannot be in the reserved :const:`RESERVED_DIR` folder. Paths are
+    compared case-insensitively after Unicode normalization.
 
     Parameters
     ----------
@@ -167,13 +169,17 @@ def validate_paths(file_paths: Collection[str]) -> None:
                 f"Invalid dataset path {path!r}, it is inside the reserved {RESERVED_DIR!r} folder"
             )
         if not all(is_valid_path_component(part) for part in parts):
-            raise ValueError(f"Invalid dataset path {path!r}. Use a normalized relative path.")
+            raise ValueError(f"Invalid dataset path {path!r}. Use portable file and folder names.")
 
-        # check that file paths are distinct case-insensitively
-        path_key = path.casefold()
+        # Collapses equivalent spellings such as "café.csv" and "cafe\u0301.csv".
+        # Unicode canonical caseless matching (D145) specifies NFD before and after case folding.
+        path_key = normalize("NFD", normalize("NFD", path).casefold())
         previous_path = seen_file_paths.get(path_key)
         if previous_path is not None and previous_path != path:
-            raise ValueError(f"{previous_path!r} and {path!r} collide case-insensitively.")
+            raise ValueError(
+                f"{previous_path!r} and {path!r} collide case-insensitively after Unicode "
+                "normalization."
+            )
         seen_file_paths[path_key] = path
 
     # for each parent folder of each path, check that the folder is not a file in file_paths,
@@ -183,7 +189,7 @@ def validate_paths(file_paths: Collection[str]) -> None:
         parent_dir = path
         while "/" in parent_dir:
             parent_dir = parent_dir.rsplit("/", 1)[0]
-            parent_key = parent_dir.casefold()
+            parent_key = normalize("NFD", normalize("NFD", parent_dir).casefold())
             seen_parent = seen_folders.get(parent_key)
             # stop checking parents if we reach a parent that is already a parent of a previous path
             if seen_parent == parent_dir:
@@ -197,7 +203,8 @@ def validate_paths(file_paths: Collection[str]) -> None:
             # check that the parent folder is spelled the same in every path
             if seen_parent is not None:
                 raise ValueError(
-                    f"Folders {seen_parent!r} and {parent_dir!r} collide case-insensitively."
+                    f"Folders {seen_parent!r} and {parent_dir!r} collide case-insensitively "
+                    "after Unicode normalization."
                 )
             seen_folders[parent_key] = parent_dir
 
