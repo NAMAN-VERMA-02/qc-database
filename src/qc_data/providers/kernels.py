@@ -8,6 +8,11 @@ from string import hexdigits
 # Top-level folder with qc-data's own files (the manifest) in each dataset cache directory
 RESERVED_DIR = ".qc-data"
 
+# Windows reserves these device names even when they have a file extension.
+_WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+}
+
 # Hex digest length of each supported checksum algorithm.
 DIGEST_LENGTHS = {"md5": 32, "sha256": 64}
 
@@ -210,10 +215,19 @@ def is_valid_path_component(name: str) -> bool:
     bool
         True if the name is valid, False otherwise.
     """
-    # filename not empty, not . or .., and does not contain / \ : NUL
-    # ending with . or space is dropped on Windows so it is not allowed
-    return (
-        name not in ("", ".", "..")
-        and not name.endswith((".", " "))
-        and not any(char in name for char in ("/", "\\", ":", "\0"))
-    )
+    # reject empty names, names ending with a dot or space (including "." and "..")
+    if not name or name.endswith((".", " ")):
+        return False
+
+    # reject names with invalid characters
+    forbidden_characters = ("/", "\\", ":", "*", "?", '"', "<", ">", "|")
+    if any(char in name for char in forbidden_characters):
+        return False
+
+    # reject control characters U+0000 through U+001F
+    if any(ord(char) < 32 for char in name):
+        return False
+
+    # reject device names (e.g. Windows treats "NUL .txt" as the device "NUL").
+    base_name = name.partition(".")[0].rstrip(" ").upper()
+    return base_name not in _WINDOWS_DEVICE_NAMES
