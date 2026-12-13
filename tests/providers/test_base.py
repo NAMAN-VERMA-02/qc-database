@@ -98,12 +98,14 @@ def test_get_dataset_info_rejects_symlinked_cache_metadata(tmp_path):
     registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["a.dat"]}})
     provider = StaticProvider(registry, tmp_path)
 
-    # symlinks to the manifest and its parent folder are rejected
-    for metadata_path, is_directory in [(MANIFEST_PATH.parent, True), (MANIFEST_PATH, False)]:
-        link = tmp_path / "sample" / metadata_path
-        link.parent.mkdir(parents=True)
+    cache_dir = tmp_path / "sample"
+    manifest = cache_dir / MANIFEST_PATH
+    # create cache directory, manifest parent, and manifest as symlinks to "unused"
+    for link, is_directory in [(cache_dir, True), (manifest.parent, True), (manifest, False)]:
+        link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to("unused", target_is_directory=is_directory)
 
+        # raise error because metadata path is a symlink or behind a symlinked parent folder
         with pytest.raises(OSError, match=re.escape(f"Cache metadata path is a symlink: {link}")):
             provider._get_dataset_info("sample")
         assert link.is_symlink()

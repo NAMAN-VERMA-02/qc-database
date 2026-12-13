@@ -208,8 +208,8 @@ class BaseProvider(ABC):
         FileNotFoundError
             If a valid manifest lists no file at or below the requested nonempty ``path``.
         OSError
-            If the manifest or its parent directory is a symlink, the manifest cannot
-            be read, or a file cannot be deleted. If deleting a file fails, the
+            If the dataset directory, the manifest, or its parent is a symlink, the manifest
+            cannot be read, or a file cannot be deleted. If deleting a file fails, the
             manifest is kept so deletion can be retried.
         """
         # skip identity check with _get_dataset_info so deletion works even if registry changes
@@ -380,7 +380,7 @@ class BaseProvider(ABC):
 
         cache_dir = self.cache_root / name
         manifest = cache_dir / MANIFEST_PATH
-        for location in (manifest.parent, manifest):
+        for location in (cache_dir, manifest.parent, manifest):
             if location.is_symlink():
                 raise OSError(f"Cache metadata path is a symlink: {location}")
         return dataset, cache_dir, db_identity
