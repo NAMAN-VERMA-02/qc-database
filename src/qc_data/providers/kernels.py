@@ -4,7 +4,8 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from string import hexdigits
-from unicodedata import normalize
+
+from ..utils import normalize_and_casefold_string
 
 # Top-level folder with qc-data's own files (the manifest) in each dataset cache directory
 RESERVED_DIR = ".qc-data"
@@ -172,8 +173,7 @@ def validate_paths(file_paths: Collection[str]) -> None:
             raise ValueError(f"Invalid dataset path {path!r}. Use portable file and folder names.")
 
         # Collapses equivalent spellings such as "café.csv" and "cafe\u0301.csv".
-        # Unicode canonical caseless matching (D145) specifies NFD before and after case folding.
-        path_key = normalize("NFD", normalize("NFD", path).casefold())
+        path_key = normalize_and_casefold_string(path)
         previous_path = seen_file_paths.get(path_key)
         if previous_path is not None and previous_path != path:
             raise ValueError(
@@ -189,7 +189,7 @@ def validate_paths(file_paths: Collection[str]) -> None:
         parent_dir = path
         while "/" in parent_dir:
             parent_dir = parent_dir.rsplit("/", 1)[0]
-            parent_key = normalize("NFD", normalize("NFD", parent_dir).casefold())
+            parent_key = normalize_and_casefold_string(parent_dir)
             seen_parent = seen_folders.get(parent_key)
             # stop checking parents if we reach a parent that is already a parent of a previous path
             if seen_parent == parent_dir:

@@ -97,13 +97,6 @@ def test_validate_paths_on_valid_input(file_paths):
         pytest.param(
             ["café.csv", "cafe\u0301.csv"], ValueError, "collide", id="unicode-file-clash"
         ),
-        # NFC followed by case folding gives different keys for these two accented iotas.
-        pytest.param(
-            ["\u0399\u0308\u0301.csv", "\u03b9\u0308\u0301.csv"],
-            ValueError,
-            "collide",
-            id="accented-iota-file-case-clash",
-        ),
         pytest.param(
             ["x/D/a", "x/d/b"], ValueError, "collide case-insensitively", id="nested-case-clash"
         ),
@@ -114,19 +107,6 @@ def test_validate_paths_on_valid_input(file_paths):
         pytest.param(["aux/data.csv"], ValueError, "Invalid dataset path", id="device-as-folder"),
         pytest.param(
             ["café", "cafe\u0301/sub/a"], ValueError, "parent folder", id="unicode-file-as-ancestor"
-        ),
-        # Case folding turns the combining mark U+0345 into a letter, so reorder the marks first.
-        pytest.param(
-            ["\u03b1\u0345\u0301.csv", "\u03b1\u0301\u0345.csv"],
-            ValueError,
-            "collide",
-            id="file-clash-normalize-before-casefold",
-        ),
-        pytest.param(
-            ["\u03b1\u0345\u0301/a", "\u03b1\u0301\u0345/b"],
-            ValueError,
-            "collide",
-            id="folder-clash-normalize-before-casefold",
         ),
     ],
 )

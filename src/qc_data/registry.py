@@ -4,6 +4,8 @@ import tomllib
 from dataclasses import dataclass, field
 from typing import Any
 
+from .utils import normalize_and_casefold_string
+
 
 @dataclass
 class DatasetRegistry:
@@ -46,7 +48,7 @@ class DatasetRegistry:
             If the input is not valid TOML. It is a subclass of ``ValueError``.
         ValueError
             If ``datasets`` is not a table, a dataset's settings are not a table, or two dataset
-            names differ only in letter case.
+            names differ only in letter case or Unicode normalization.
         """
         data = tomllib.loads(toml_string)
 
@@ -55,19 +57,20 @@ class DatasetRegistry:
         if not isinstance(datasets, dict):
             raise ValueError("'datasets' must be a TOML table.")
 
-        # dict with map of casefolded dataset names to their original names, to check for duplicates
+        # dict with map normalized, case-folded dataset names to their original names
         folded2full_names = {}
         for name, settings in datasets.items():
             if not isinstance(settings, dict):
                 raise ValueError(f"Dataset {name!r} must be a TOML table.")
-            key = name.casefold()
-            # if key in folded2full_names, names differ only in letter case
+            key = normalize_and_casefold_string(name)
+            # if key in folded2full_names, names differ only in letter case or Unicode normalization
             if key not in folded2full_names:
                 folded2full_names[key] = name
             stored_name = folded2full_names[key]
             if stored_name != name:
                 raise ValueError(
-                    f"Datasets {stored_name!r} and {name!r} differ only in letter case."
+                    f"Datasets {stored_name!r} and {name!r} differ only in letter case "
+                    "or Unicode normalization."
                 )
 
         return cls(datasets=datasets)

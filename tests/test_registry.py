@@ -36,14 +36,14 @@ def test_from_toml_requires_table_for_each_dataset():
         DatasetRegistry.from_toml("datasets.slater = 1")
 
 
-def test_raise_equivalent_dataset_names():
-    """Test that a ValueError is raised when two dataset names differ only in letter case."""
-    name1, name2 = "nist", "NIST"
+@pytest.mark.parametrize("name1, name2", [("nist", "NIST"), ("café", "cafe\u0301")])
+def test_raise_equivalent_dataset_names(name1, name2):
+    """Test that dataset names must be distinct after normalization and case folding."""
     toml = f"""
-    [datasets.{name1}]
+    [datasets."{name1}"]
     provider = "github"
 
-    [datasets.{name2}]
+    [datasets."{name2}"]
     provider = "github"
     """
 
