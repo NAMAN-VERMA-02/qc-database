@@ -16,6 +16,7 @@ from pooch.hashes import hash_matches
 from ..registry import DatasetRegistry
 from .kernels import (
     FileDownloadInfo,
+    is_link,
     is_valid_path_component,
     list_paths,
     remove_empty_folders,
@@ -153,11 +154,20 @@ class BaseProvider(ABC):
         FileNotFoundError
             If ``path`` is not a file or folder of the dataset.
         OSError
-            If a directory occupies a selected file's path or a file blocks a parent directory.
+            If a directory occupies a selected file's path, a file blocks a parent directory, or a
+            selected path crosses a symlink or junction below the dataset directory.
         """
         cache_dir, files2urls, file_paths = self._sync_cache_and_list_paths(name, path, recursive)
         # keep only requested files, skip directories returned by list_paths
         files2fetch = {file: files2urls[file] for file in file_paths if file in files2urls}
+
+        # check every component of the selected paths, so Pooch never writes through a link
+        for entry in files2fetch:
+            current_path = cache_dir
+            for path_component in entry.split("/"):
+                current_path = current_path / path_component
+                if is_link(current_path):
+                    raise OSError(f"Cache path is a symlink or junction: {current_path}")
 
         downloader = pooch.create(
             path=cache_dir,
@@ -182,8 +192,7 @@ class BaseProvider(ABC):
         that the dataset is registered with this provider without comparing the current
         registry identity with the saved identity. Listed files under the requested path
         are removed even if locally edited. Missing files, directories found where the
-        manifest lists a file, and paths that cross a symlink below the dataset directory
-        are skipped.
+        manifest lists a file, and paths that cross a symlink or Windows junction are skipped.
 
         Parameters
         ----------
@@ -208,9 +217,9 @@ class BaseProvider(ABC):
         FileNotFoundError
             If a valid manifest lists no file at or below the requested nonempty ``path``.
         OSError
-            If the dataset directory, the manifest, or its parent is a symlink, the manifest
-            cannot be read, or a file cannot be deleted. If deleting a file fails, the
-            manifest is kept so deletion can be retried.
+            If the dataset directory, the manifest, or its parent is a symlink or Windows junction,
+            the manifest cannot be read, or a file cannot be deleted. If file deletion fails, the
+            manifest is kept.
         """
         # skip identity check with _get_dataset_info so deletion works even if registry changes
         # A missing required setting would raise ValueError otherwise.
@@ -229,12 +238,12 @@ class BaseProvider(ABC):
                 # for a given entry navigate from the cache root to its path, checking for symlinks
                 for path_component in entry.split("/"):
                     current_path = current_path / path_component
-                    # if path is a symlink, skip the entry
-                    mode = current_path.lstat().st_mode
-                    if stat.S_ISLNK(mode):
+                    # if path is a symlink or a junction, skip the entry
+                    if is_link(current_path):
                         break
                 # for didnt break, process the entry
                 else:
+                    mode = current_path.lstat().st_mode
                     if stat.S_ISDIR(mode):
                         continue
                     current_path.unlink()
@@ -245,7 +254,7 @@ class BaseProvider(ABC):
             except (FileNotFoundError, NotADirectoryError):
                 continue
 
-        # No path given means whole-dataset deletionloop above deleted all cached files.
+        # No path given means whole-dataset deletion, the loop above deleted all cached files.
         # Now delete the manifest and prune its empty parent folders.
         if not path:
             manifest.unlink(missing_ok=True)
@@ -324,7 +333,8 @@ class BaseProvider(ABC):
                     continue
                 # value storing type (file, folder, symlink) and permissions of the path
                 file_mode_bits = path.lstat().st_mode
-                if stat.S_ISDIR(file_mode_bits):
+                # skip folders that are symlinks or junctions, so they are not inspected or removed
+                if stat.S_ISDIR(file_mode_bits) and not is_link(path):
                     folders_to_inspect.append(path)
                     folders_to_check_for_removal.append(path)
                 # check for regular files only, skip symlinks and other special files
@@ -381,8 +391,8 @@ class BaseProvider(ABC):
         cache_dir = self.cache_root / name
         manifest = cache_dir / MANIFEST_PATH
         for location in (cache_dir, manifest.parent, manifest):
-            if location.is_symlink():
-                raise OSError(f"Cache metadata path is a symlink: {location}")
+            if is_link(location):
+                raise OSError(f"Cache metadata path is a symlink or junction: {location}")
         return dataset, cache_dir, db_identity
 
     def _dataset_identity(self, name: str, dataset: dict) -> str:

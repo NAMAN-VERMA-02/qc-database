@@ -1,5 +1,6 @@
 """Kernel functions for QC-Data providers."""
 
+import stat
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,9 @@ _WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
 
 # Hex digest length of each supported checksum algorithm.
 DIGEST_LENGTHS = {"md5": 32, "sha256": 64}
+
+# Reparse tag of a Windows directory junction, stat.IO_REPARSE_TAG_MOUNT_POINT on Windows only
+_WINDOWS_JUNCTION_TAG = 0xA0000003
 
 
 @dataclass(frozen=True)
@@ -48,7 +52,7 @@ class FileDownloadInfo:
 
         if isinstance(self.checksum, str):
             algorithm, _, digest = self.checksum.partition(":")
-            # check that algorthm is supported, digest has the expected length, and only hex digits
+            # check that algorithm is supported, digest has the expected length, and only hex digits
             expected_length = DIGEST_LENGTHS.get(algorithm.lower())
             if len(digest) == expected_length and all(char in hexdigits for char in digest):
                 return
@@ -58,8 +62,30 @@ class FileDownloadInfo:
         )
 
 
+def is_link(path: Path) -> bool:
+    """Return True if path is a symlink or a Windows directory junction, False otherwise.
+
+    Parameters
+    ----------
+    path : Path
+        Path to check. A missing path is not a link.
+
+    Returns
+    -------
+    bool
+        True if the path is a symlink or a junction, False otherwise.
+    """
+    try:
+        status = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    # st_reparse_tag exists only on Windows
+    reparse_tag = getattr(status, "st_reparse_tag", 0)
+    return stat.S_ISLNK(status.st_mode) or reparse_tag == _WINDOWS_JUNCTION_TAG
+
+
 def remove_empty_folders(folders: Iterable[Path]) -> None:
-    """Remove empty directories in the supplied order, skipping symlinks and nonempty folders.
+    """Remove empty directories in the supplied order, skipping links and nonempty folders.
 
     Parameters
     ----------
@@ -72,7 +98,7 @@ def remove_empty_folders(folders: Iterable[Path]) -> None:
         If an empty directory cannot be removed or a candidate cannot be inspected.
     """
     for folder in folders:
-        if folder.is_symlink() or any(folder.iterdir()):
+        if is_link(folder) or any(folder.iterdir()):
             continue
         folder.rmdir()
 
