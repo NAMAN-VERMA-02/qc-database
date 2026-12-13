@@ -1,6 +1,7 @@
 """Test listing and fetching datasets through BaseProvider."""
 
 import re
+import sys
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import Mock, call
@@ -93,7 +94,7 @@ def test_get_dataset_info_raises(tmp_path, dataset_name, error, message):
         provider._get_dataset_info(dataset_name)
 
 
-def test_get_dataset_info_rejects_symlinked_cache_metadata(tmp_path):
+def test_get_dataset_info_raises_with_symlinked_cache_metadata(tmp_path):
     """Test that _get_dataset_info rejects symlinked cache metadata"""
     registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["a.dat"]}})
     provider = StaticProvider(registry, tmp_path)
@@ -106,7 +107,9 @@ def test_get_dataset_info_rejects_symlinked_cache_metadata(tmp_path):
         link.symlink_to("unused", target_is_directory=is_directory)
 
         # raise error because metadata path is a symlink or behind a symlinked parent folder
-        with pytest.raises(OSError, match=re.escape(f"Cache metadata path is a symlink: {link}")):
+        with pytest.raises(
+            OSError, match=re.escape(f"Cache metadata path is a symlink or junction: {link}")
+        ):
             provider._get_dataset_info("sample")
         assert link.is_symlink()
         link.unlink()
@@ -356,6 +359,68 @@ def test_fetch_rejects_bad_checksum_and_allows_retry(tmp_path, monkeypatch):
     assert cached_file.read_bytes() == content
 
 
+@pytest.mark.parametrize("link", ["data", "data/a.dat"])
+def test_fetch_raises_with_symlink_below_dataset_directory(tmp_path, monkeypatch, link):
+    """Test that fetch raises before downloading when a selected path crosses a symlink."""
+    settings = {"provider": "static", "paths": ["data/a.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path / "cache")
+    # create the cache manifest by listing the dataset
+    provider.list("sample")
+    # link a folder or the file itself to a folder outside the dataset cache
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    # make file data/ or data/a.dat a symlink to the outside folder
+    linked_path = tmp_path / "cache" / "sample" / link
+    linked_path.parent.mkdir(parents=True, exist_ok=True)
+    linked_path.symlink_to(outside, target_is_directory=True)
+
+    # patch pooch.HTTPDownloader to write the file's contents to output_file
+    def write_download(url, output_file, pooch):
+        Path(output_file).write_bytes(b"data/a.dat")
+
+    download = Mock(side_effect=write_download)
+    monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
+    # check that fetch raises before downloading through symlink and downloading
+    with pytest.raises(
+        OSError, match=re.escape(f"Cache path is a symlink or junction: {linked_path}")
+    ):
+        provider.fetch("sample")
+    download.assert_not_called()
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist only on Windows")
+@pytest.mark.parametrize("link", ["data", "data/a.dat"])
+def test_fetch_raises_with_junction_below_dataset_directory(tmp_path, monkeypatch, link):
+    """Test that fetch raises before downloading through a junction."""
+    import _winapi
+
+    settings = {"provider": "static", "paths": ["data/a.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path / "cache")
+    provider.list("sample")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    junction = tmp_path / "cache" / "sample" / link
+    junction.parent.mkdir(parents=True, exist_ok=True)
+    _winapi.CreateJunction(str(outside), str(junction))
+
+    # patch pooch.HTTPDownloader to write the file's contents to output_file
+    def write_download(url, output_file, pooch):
+        Path(output_file).write_bytes(b"data/a.dat")
+
+    download = Mock(side_effect=write_download)
+    monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
+
+    # fetch raises before downloading through the junction
+    with pytest.raises(
+        OSError, match=re.escape(f"Cache path is a symlink or junction: {junction}")
+    ):
+        provider.fetch("sample")
+    download.assert_not_called()
+    assert list(outside.iterdir()) == []
+
+
 def test_delete_uses_saved_manifest_after_registry_changes(tmp_path):
     """Test that delete uses the saved manifest even if the registry has changed."""
     settings = {"provider": "static", "paths": ["data/a.dat", "b.dat", "unfetched.dat"]}
@@ -406,6 +471,31 @@ def test_delete_skips_symlinks_and_directories_at_listed_paths(tmp_path):
     assert (cache_dir / "link").is_symlink()
     assert (cache_dir / "folder").is_symlink()
     assert outside.is_file()
+    assert (cache_dir / "output").is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist only on Windows")
+def test_delete_skips_junctions_and_directories_at_listed_paths(tmp_path):
+    """Test that delete skips junctions and directories at listed file paths."""
+    import _winapi
+
+    settings = {"provider": "static", "paths": ["link", "folder/a.dat", "output"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    provider.list("sample")
+
+    cache_dir = tmp_path / "sample"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.dat").write_bytes(b"outside")
+    # Place a junction at a listed file path and another at a listed file's parent.
+    _winapi.CreateJunction(str(outside), str(cache_dir / "link"))
+    _winapi.CreateJunction(str(outside), str(cache_dir / "folder"))
+    (cache_dir / "output").mkdir()
+
+    assert provider.delete("sample") == []
+    assert (cache_dir / "link").samefile(outside)
+    assert (cache_dir / "folder").samefile(outside)
+    assert (outside / "a.dat").read_bytes() == b"outside"
     assert (cache_dir / "output").is_dir()
 
 
@@ -581,6 +671,32 @@ def test_clean_cache_skips_symlinks_and_metadata(tmp_path):
     # the links should survive, along with the file and empty folder outside the cache
     assert (cache_dir / "linked-file").is_symlink()
     assert (cache_dir / "linked-folder").is_symlink()
+    assert (outside / "data").read_bytes() == b"old"
+    assert (outside / "empty").is_dir()
+    assert metadata_folder.is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist only on Windows")
+def test_clean_cache_skips_junctions_and_metadata(tmp_path):
+    """Test that _clean_cache preserves junctions and skips the cache metadata directory."""
+    import _winapi
+
+    cache_dir = tmp_path / "sample"
+    outside = tmp_path / "outside"
+    (outside / "empty").mkdir(parents=True)
+    (outside / "data").write_bytes(b"old")
+    metadata_folder = cache_dir / MANIFEST_PATH.parent / "empty"
+    metadata_folder.mkdir(parents=True)
+
+    _winapi.CreateJunction(str(outside), str(cache_dir / "linked-file"))
+    _winapi.CreateJunction(str(outside), str(cache_dir / "linked-folder"))
+
+    info = FileDownloadInfo(url="https://example.invalid/data", checksum="sha256:" + "0" * 64)
+    old_files = {"linked-file": info, "linked-folder/data": info}
+    BaseProvider._clean_cache(cache_dir, old_files, new_files={})
+
+    assert (cache_dir / "linked-file").samefile(outside)
+    assert (cache_dir / "linked-folder").samefile(outside)
     assert (outside / "data").read_bytes() == b"old"
     assert (outside / "empty").is_dir()
     assert metadata_folder.is_dir()
