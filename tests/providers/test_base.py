@@ -218,13 +218,12 @@ def test_fetch_preserves_downloader_key_error(tmp_path, monkeypatch):
 def test_list_fetch_rejects_dataset_name_with_slash(tmp_path, monkeypatch):
     """Test that a provider rejects a dataset name that is an alias of an already cached dataset."""
     settings = {"provider": "static", "paths": ["a.dat"]}
-    registry = DatasetRegistry({"sample": settings})
+    registry = DatasetRegistry({"sample": settings, "./sample": settings})
     provider = StaticProvider(registry, tmp_path)
     provider.list("sample")
     manifest = tmp_path / "sample" / MANIFEST_PATH
     original_manifest_bytes = manifest.read_bytes()
 
-    registry.datasets["./sample"] = settings
     get_links = Mock(side_effect=AssertionError("Unexpected metadata lookup"))
     monkeypatch.setattr(provider, "_get_download_links", get_links)
     for method in (provider.list, provider.fetch):

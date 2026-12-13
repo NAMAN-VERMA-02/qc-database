@@ -69,8 +69,8 @@ def test_unknown_dataset_name(tmp_path, registry):
         pytest.param({"provider": ["github"]}, id="non-string-provider"),
     ],
 )
-def test_init_rejects_unsupported_provider(registry, settings, tmp_path):
-    registry.datasets["example"] = settings
+def test_init_rejects_unsupported_provider(settings, tmp_path):
+    registry = DatasetRegistry({"example": settings})
 
     with pytest.raises(ValueError, match="Dataset 'example' has unsupported provider"):
         DatasetManager(registry, tmp_path)
