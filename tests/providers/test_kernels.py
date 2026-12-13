@@ -1,16 +1,50 @@
 """Tests for provider kernel functions"""
 
 import re
+import sys
 
 import pytest
 
 from qc_data.providers.kernels import (
     FileDownloadInfo,
+    is_link,
     is_valid_path_component,
     list_paths,
     remove_empty_folders,
     validate_paths,
 )
+
+
+def test_is_link(tmp_path):
+    """Test that is_link is True for symlink and False for a regular file or directory."""
+    file = tmp_path / "file"
+    file.touch()
+    link = tmp_path / "link"
+    link.symlink_to(file)
+
+    assert not is_link(file)
+    assert not is_link(tmp_path)
+    assert is_link(link)
+
+
+def test_is_link_on_missing_path(tmp_path):
+    """Test that a missing path, or a path below a file, is not a link."""
+    (tmp_path / "file").touch()
+    assert not is_link(tmp_path / "missing")
+    assert not is_link(tmp_path / "file" / "child")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist only on Windows")
+def test_is_link_detects_windows_junction(tmp_path):
+    """Test that is_link detects a real junction, which Path.is_symlink does not report."""
+    import _winapi
+
+    target = tmp_path / "target"
+    target.mkdir()
+    junction = tmp_path / "junction"
+    _winapi.CreateJunction(str(target), str(junction))
+    assert not junction.is_symlink()
+    assert is_link(junction)
 
 
 def test_remove_empty_folders(tmp_path):

@@ -62,7 +62,7 @@ class DatasetManager:
         """List registered dataset names or paths within a dataset.
 
         Listing datasets reads only the in-memory registry. Listing paths refreshes the dataset
-        cache manifest and remove obsolete cached files when the registered dataset version changes.
+        cache manifest and removes obsolete cached files when the registered dataset version changes.
 
         Parameters
         ----------
