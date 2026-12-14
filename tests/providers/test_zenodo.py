@@ -8,9 +8,9 @@ import pooch
 import pytest
 import requests
 
-from qc_data.providers.kernels import FileDownloadInfo
-from qc_data.providers.zenodo import ZenodoProvider
-from qc_data.registry import DatasetRegistry
+from qc_database.providers.kernels import FileDownloadInfo
+from qc_database.providers.zenodo import ZenodoProvider
+from qc_database.registry import DatasetRegistry
 
 
 @pytest.mark.parametrize("record_id", [0, True, "invalid"], ids=["zero", "boolean", "text"])

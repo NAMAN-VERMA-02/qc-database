@@ -1,8 +1,8 @@
-"""Tests for shared QC-Data utilities."""
+"""Tests for shared qc-database utilities."""
 
 import pytest
 
-from qc_data.utils import normalize_and_casefold_string
+from qc_database.utils import normalize_and_casefold_string
 
 
 @pytest.mark.parametrize(

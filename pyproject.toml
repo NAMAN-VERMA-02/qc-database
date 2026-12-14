@@ -1,9 +1,9 @@
 [project]
-name = "qc-data"
+name = "qc-database"
 authors = [
   { name = "QC-Devs Community", email = "qcdevs@gmail.com" },
 ]
-description = "qc-data performs data retrieval and caching for QC-Devs packages"
+description = "qc-database performs data retrieval and caching for QC-Devs packages"
 readme = "README.md"
 license = "LGPL-3.0-or-later"
 license-files = ["LICENSE", "COPYING"]
@@ -23,8 +23,8 @@ dependencies = ["pooch>=1.8,<2", "requests>=2.31"]
 dynamic = ["version"]
 
 [project.urls]
-Source = "https://github.com/theochem/qc-data"
-Issues = "https://github.com/theochem/qc-data/issues"
+Source = "https://github.com/theochem/qc-database"
+Issues = "https://github.com/theochem/qc-database/issues"
 
 [project.optional-dependencies]
 test = ["pytest>=8"]

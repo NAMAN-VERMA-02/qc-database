@@ -440,7 +440,7 @@ class BaseProvider(ABC):
 
         provider_class = type(self)
         # make identity hash with full class name and the selected settings
-        # e.g. ("qc_data.providers.github.GitHubProvider", {"repo": "my-repo"})
+        # e.g. ("qc_database.providers.github.GitHubProvider", {"repo": "my-repo"})
         return dataset_identity(
             f"{provider_class.__module__}.{provider_class.__qualname__}",
             settings,

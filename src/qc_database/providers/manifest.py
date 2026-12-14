@@ -1,4 +1,4 @@
-"""Schema, identity and storage of dataset manifests, ``.qc-data/manifest.json``."""
+"""Schema, identity and storage of dataset manifests, ``.qc-database/manifest.json``."""
 
 import contextlib
 import datetime
@@ -25,7 +25,8 @@ def dataset_identity(provider: str, settings: dict) -> str:
     Parameters
     ----------
     provider : str
-        Name of the provider implementation, such as ``"qc_data.providers.github.GitHubProvider"``.
+        Name of the provider implementation, such as
+        ``"qc_database.providers.github.GitHubProvider"``.
     settings : dict
         Settings of the dataset, as returned by ``DatasetRegistry.from_toml``. If a setting is not
         relevant to the dataset identity (e.g. a description) it should not be included.

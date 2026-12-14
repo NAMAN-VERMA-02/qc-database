@@ -22,7 +22,7 @@ class DatasetManager:
     --------
     Read a registry from TOML and list the registered dataset names.
 
-    >>> from qc_data import DatasetRegistry, DatasetManager
+    >>> from qc_database import DatasetRegistry, DatasetManager
     >>> registry = DatasetRegistry.from_toml('''
     ... [datasets.footstep_obesity]
     ... provider = "zenodo"

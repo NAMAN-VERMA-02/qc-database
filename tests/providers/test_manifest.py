@@ -6,8 +6,8 @@ from datetime import date
 
 import pytest
 
-from qc_data.providers.kernels import FileDownloadInfo
-from qc_data.providers.manifest import (
+from qc_database.providers.kernels import FileDownloadInfo
+from qc_database.providers.manifest import (
     MANIFEST_SCHEMA,
     _typed,
     dataset_identity,
@@ -146,7 +146,7 @@ def test_read_manifest_cache_miss_for_file_and_directory_conflict(tmp_path):
 
 def test_manifest_read_write_consistency(tmp_path):
     """Test that writing a manifest and reading it back gives the same information."""
-    manifest_path = tmp_path / ".qc-data" / "manifest.json"
+    manifest_path = tmp_path / ".qc-database" / "manifest.json"
     info_a = FileDownloadInfo(url="https://example.org/a", checksum="md5:" + "a" * 32)
     info_b = FileDownloadInfo(url="https://example.org/b", checksum="md5:" + "b" * 32)
     identity = dataset_identity("provider", {})

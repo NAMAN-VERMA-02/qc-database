@@ -5,9 +5,9 @@ from unittest.mock import ANY, Mock
 import pytest
 import requests
 
-from qc_data.providers.github import GitHubProvider
-from qc_data.providers.kernels import FileDownloadInfo
-from qc_data.registry import DatasetRegistry
+from qc_database.providers.github import GitHubProvider
+from qc_database.providers.kernels import FileDownloadInfo
+from qc_database.registry import DatasetRegistry
 
 SETTINGS = {
     "repository": "owner/repo",

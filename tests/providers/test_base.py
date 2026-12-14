@@ -9,15 +9,15 @@ from unittest.mock import Mock, call
 import pooch
 import pytest
 
-from qc_data.providers.base import BaseProvider
-from qc_data.providers.kernels import FileDownloadInfo
-from qc_data.providers.manifest import (
+from qc_database.providers.base import BaseProvider
+from qc_database.providers.kernels import FileDownloadInfo
+from qc_database.providers.manifest import (
     MANIFEST_PATH,
     dataset_identity,
     read_manifest,
     write_manifest,
 )
-from qc_data.registry import DatasetRegistry
+from qc_database.registry import DatasetRegistry
 
 
 class StaticProvider(BaseProvider):
@@ -247,7 +247,7 @@ def test_cached_dataset_requires_new_setting(tmp_path, monkeypatch):
     provider.setting_types = {"paths": list, "ref": str}
     # patch read_manifest and _get_download_links to raise an error if either is called
     unexpected_lookup = Mock(side_effect=AssertionError("Unexpected metadata lookup"))
-    monkeypatch.setattr("qc_data.providers.base.read_manifest", unexpected_lookup)
+    monkeypatch.setattr("qc_database.providers.base.read_manifest", unexpected_lookup)
     monkeypatch.setattr(provider, "_get_download_links", unexpected_lookup)
 
     # list and fetch must reject the missing required setting before either metadata lookup.
@@ -655,7 +655,7 @@ def test_clean_cache_skips_symlinks_and_metadata(tmp_path):
     (outside / "empty").mkdir(parents=True)
     (outside / "data").write_bytes(b"old")
 
-    # an empty folder inside .qc-data would be removed if cleanup entered it
+    # an empty folder inside .qc-database would be removed if cleanup entered it
     metadata_folder = cache_dir / MANIFEST_PATH.parent / "empty"
     metadata_folder.mkdir(parents=True)
 

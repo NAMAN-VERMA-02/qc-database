@@ -15,9 +15,9 @@ from .kernels import FileDownloadInfo
 class ZenodoProvider(BaseProvider):
     """List and fetch files from public Zenodo records.
 
-    The Zenodo provider needs the :class:`qc_data.registry.DatasetRegistry` passed to
-    :meth:`qc_data.providers.base.BaseProvider.__init__` to have a ``[datasets.<name>]`` table with
-    ``provider = "zenodo"`` and either a version-specific ``doi`` or a ``record_id``. The
+    The Zenodo provider needs the :class:`qc_database.registry.DatasetRegistry` passed to
+    :meth:`qc_database.providers.base.BaseProvider.__init__` to have a ``[datasets.<name>]`` table
+    with ``provider = "zenodo"`` and either a version-specific ``doi`` or a ``record_id``. The
     ``record_id`` must be a positive integer and may be quoted in TOML. The provider uses ``doi``
     if both are present.
 

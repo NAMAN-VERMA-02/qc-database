@@ -3,7 +3,7 @@ import pickle
 
 import pytest
 
-from qc_data.registry import DatasetRegistry
+from qc_database.registry import DatasetRegistry
 
 
 def test_from_toml():

@@ -8,8 +8,8 @@ dist/
 .venv/
 
 # Downloads made by the example notebooks
-/qc_data_cache/
-examples/qc_data_cache/
+/qc_database_cache/
+examples/qc_database_cache/
 
 # Jupyter notebook checkpoints
 .ipynb_checkpoints/

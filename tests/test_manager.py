@@ -4,9 +4,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from qc_data import DatasetManager, DatasetRegistry
-from qc_data.providers.github import GitHubProvider
-from qc_data.providers.zenodo import ZenodoProvider
+from qc_database import DatasetManager, DatasetRegistry
+from qc_database.providers.github import GitHubProvider
+from qc_database.providers.zenodo import ZenodoProvider
 
 
 @pytest.fixture

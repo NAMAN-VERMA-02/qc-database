@@ -1,4 +1,4 @@
-"""Kernel functions for QC-Data providers."""
+"""Kernel functions for qc-database providers."""
 
 import stat
 from collections.abc import Collection, Iterable
@@ -8,8 +8,8 @@ from string import hexdigits
 
 from ..utils import normalize_and_casefold_string
 
-# Top-level folder with qc-data's own files (the manifest) in each dataset cache directory
-RESERVED_DIR = ".qc-data"
+# Top-level folder with qc-database's own files (the manifest) in each dataset cache directory
+RESERVED_DIR = ".qc-database"
 
 # Windows reserves these device names even when they have a file extension.
 _WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {

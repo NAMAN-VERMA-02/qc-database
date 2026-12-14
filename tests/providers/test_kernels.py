@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from qc_data.providers.kernels import (
+from qc_database.providers.kernels import (
     FileDownloadInfo,
     is_link,
     is_valid_path_component,
@@ -99,11 +99,13 @@ def test_list_paths_raises_on_string():
 @pytest.mark.parametrize(
     "file_paths",
     [
-        pytest.param(["Data/a.csv", "Data/sub/b.csv", "Data/.qc-data/info"], id="shared-folder"),
+        pytest.param(
+            ["Data/a.csv", "Data/sub/b.csv", "Data/.qc-database/info"], id="shared-folder"
+        ),
         pytest.param(["train/Data/a.csv", "test/data/a.csv"], id="shared-name-different-trees"),
         pytest.param(["data", "dataset/a.csv"], id="shared-partial-name"),
-        pytest.param([".qc-data-backup/info"], id="shared-partial-name-with-reserved"),
-        pytest.param(["my file.dat", ".hidden", "data/.QC-DATA"], id="unusual-valid-names"),
+        pytest.param([".qc-database-backup/info"], id="shared-partial-name-with-reserved"),
+        pytest.param(["my file.dat", ".hidden", "data/.QC-DATABASE"], id="unusual-valid-names"),
         pytest.param(["café.csv", "cafe.csv", "data/cafe\u0301.csv"], id="distinct-unicode-paths"),
         pytest.param([], id="empty-collection"),
     ],
@@ -118,7 +120,7 @@ def test_validate_paths_on_valid_input(file_paths):
     [
         pytest.param("README", TypeError, "collection of file paths", id="single-string"),
         pytest.param(["H.dat", 7], ValueError, "Invalid dataset path 7", id="mixed-path-types"),
-        pytest.param([".QC-Data/manifest.json"], ValueError, "reserved", id="reserved-top-dir"),
+        pytest.param([".QC-Database/manifest.json"], ValueError, "reserved", id="reserved-top-dir"),
         pytest.param(
             ["README", "README/./notes.txt"],
             ValueError,
