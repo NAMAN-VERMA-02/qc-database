@@ -1,15 +1,76 @@
 """Tests for provider kernel functions"""
 
 import re
+import sys
 
 import pytest
 
-from qc_data.providers.kernels import (
+from qc_database.providers.kernels import (
     FileDownloadInfo,
+    is_link,
     is_valid_path_component,
     list_paths,
+    remove_empty_folders,
     validate_paths,
 )
+
+
+def test_is_link(tmp_path):
+    """Test that is_link is True for symlink and False for a regular file or directory."""
+    file = tmp_path / "file"
+    file.touch()
+    link = tmp_path / "link"
+    link.symlink_to(file)
+
+    assert not is_link(file)
+    assert not is_link(tmp_path)
+    assert is_link(link)
+
+
+def test_is_link_on_missing_path(tmp_path):
+    """Test that a missing path, or a path below a file, is not a link."""
+    (tmp_path / "file").touch()
+    assert not is_link(tmp_path / "missing")
+    assert not is_link(tmp_path / "file" / "child")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist only on Windows")
+def test_is_link_detects_windows_junction(tmp_path):
+    """Test that is_link detects a real junction, which Path.is_symlink does not report."""
+    import _winapi
+
+    target = tmp_path / "target"
+    target.mkdir()
+    junction = tmp_path / "junction"
+    _winapi.CreateJunction(str(target), str(junction))
+    assert not junction.is_symlink()
+    assert is_link(junction)
+
+
+def test_remove_empty_folders(tmp_path):
+    """Prune selected empty directories and keep nonempty folders, links, and unlisted folders."""
+    # empty nested directory
+    nested = tmp_path / "data" / "empty"
+    nested.mkdir(parents=True)
+    # nonempty directory
+    nonempty = tmp_path / "results"
+    nonempty.mkdir()
+    output = nonempty / "output.dat"
+    output.touch()
+    # symlink to an unlisted directory
+    unlisted = tmp_path / "other"
+    unlisted.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(unlisted, target_is_directory=True)
+
+    remove_empty_folders([nonempty, link, nested, nested.parent])
+
+    # Test that empty directories are removed
+    assert not nested.parent.exists()
+    # Test that nonempty directories, symlinks, and unlisted directories are preserved
+    assert output.is_file()
+    assert link.is_symlink()
+    assert unlisted.is_dir()
 
 
 def test_list_paths_expected_returns():
@@ -38,11 +99,14 @@ def test_list_paths_raises_on_string():
 @pytest.mark.parametrize(
     "file_paths",
     [
-        pytest.param(["Data/a.csv", "Data/sub/b.csv", "Data/.qc-data/info"], id="shared-folder"),
+        pytest.param(
+            ["Data/a.csv", "Data/sub/b.csv", "Data/.qc-database/info"], id="shared-folder"
+        ),
         pytest.param(["train/Data/a.csv", "test/data/a.csv"], id="shared-name-different-trees"),
         pytest.param(["data", "dataset/a.csv"], id="shared-partial-name"),
-        pytest.param([".qc-data-backup/info"], id="shared-partial-name-with-reserved"),
-        pytest.param(["my file.dat", ".hidden", "data/.QC-DATA"], id="unusual-valid-names"),
+        pytest.param([".qc-database-backup/info"], id="shared-partial-name-with-reserved"),
+        pytest.param(["my file.dat", ".hidden", "data/.QC-DATABASE"], id="unusual-valid-names"),
+        pytest.param(["café.csv", "cafe.csv", "data/cafe\u0301.csv"], id="distinct-unicode-paths"),
         pytest.param([], id="empty-collection"),
     ],
 )
@@ -56,7 +120,7 @@ def test_validate_paths_on_valid_input(file_paths):
     [
         pytest.param("README", TypeError, "collection of file paths", id="single-string"),
         pytest.param(["H.dat", 7], ValueError, "Invalid dataset path 7", id="mixed-path-types"),
-        pytest.param([".QC-Data/manifest.json"], ValueError, "reserved", id="reserved-top-dir"),
+        pytest.param([".QC-Database/manifest.json"], ValueError, "reserved", id="reserved-top-dir"),
         pytest.param(
             ["README", "README/./notes.txt"],
             ValueError,
@@ -67,9 +131,19 @@ def test_validate_paths_on_valid_input(file_paths):
             ["H.dat", "h.dat"], ValueError, "collide case-insensitively", id="file-case-clash"
         ),
         pytest.param(
+            ["café.csv", "cafe\u0301.csv"], ValueError, "collide", id="unicode-file-clash"
+        ),
+        pytest.param(
             ["x/D/a", "x/d/b"], ValueError, "collide case-insensitively", id="nested-case-clash"
         ),
+        pytest.param(
+            ["x/café/a", "x/cafe\u0301/b"], ValueError, "collide", id="unicode-folder-clash"
+        ),
         pytest.param(["Data", "data/sub/a"], ValueError, "parent folder", id="file-as-ancestor"),
+        pytest.param(["aux/data.csv"], ValueError, "Invalid dataset path", id="device-as-folder"),
+        pytest.param(
+            ["café", "cafe\u0301/sub/a"], ValueError, "parent folder", id="unicode-file-as-ancestor"
+        ),
     ],
 )
 def test_validate_paths_raises(file_paths, expected_error, message):
@@ -83,6 +157,8 @@ def test_validate_paths_raises(file_paths, expected_error, message):
         pytest.param("a.csv", True, id="filename"),
         pytest.param(".hidden", True, id="hidden-file"),
         pytest.param("a..b", True, id="filename-with-double-dots"),
+        pytest.param("console.csv", True, id="device-name-prefix"),
+        pytest.param("COM10.csv", True, id="two-digit-port"),
         pytest.param("", False, id="empty-string"),
         pytest.param(".", False, id="current-directory"),
         pytest.param("..", False, id="parent-directory"),
@@ -90,6 +166,21 @@ def test_validate_paths_raises(file_paths, expected_error, message):
         pytest.param(r"a\b", False, id="backslash"),
         pytest.param("a:b", False, id="colon in name"),
         pytest.param("a\0b", False, id="nul character"),
+        pytest.param("a?.csv", False, id="question-mark"),
+        pytest.param("a*.csv", False, id="asterisk"),
+        pytest.param('a".csv', False, id="double-quote"),
+        pytest.param("a<.csv", False, id="less-than"),
+        pytest.param("a>.csv", False, id="greater-than"),
+        pytest.param("a|.csv", False, id="pipe"),
+        pytest.param("a\x1fb", False, id="control-character"),
+        pytest.param("CON", False, id="device-name"),
+        pytest.param("nul.tar.gz", False, id="device-with-extensions"),
+        pytest.param("PrN .txt", False, id="space-before-device-extension"),
+        pytest.param("conin$", False, id="console-input"),
+        pytest.param("CONOUT$.log", False, id="console-output"),
+        pytest.param("com1.csv", False, id="serial-port"),
+        pytest.param("LPT9", False, id="printer-port"),
+        pytest.param("LPT².csv", False, id="superscript-port"),
         pytest.param("a.dat.", False, id="trailing-dot"),
         pytest.param("a.dat ", False, id="trailing-space"),
     ],

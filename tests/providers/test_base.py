@@ -1,6 +1,7 @@
 """Test listing and fetching datasets through BaseProvider."""
 
 import re
+import sys
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import Mock, call
@@ -8,15 +9,15 @@ from unittest.mock import Mock, call
 import pooch
 import pytest
 
-from qc_data.providers.base import BaseProvider
-from qc_data.providers.kernels import FileDownloadInfo
-from qc_data.providers.manifest import (
+from qc_database.providers.base import BaseProvider
+from qc_database.providers.kernels import FileDownloadInfo
+from qc_database.providers.manifest import (
     MANIFEST_PATH,
     dataset_identity,
     read_manifest,
     write_manifest,
 )
-from qc_data.registry import DatasetRegistry
+from qc_database.registry import DatasetRegistry
 
 
 class StaticProvider(BaseProvider):
@@ -93,18 +94,22 @@ def test_get_dataset_info_raises(tmp_path, dataset_name, error, message):
         provider._get_dataset_info(dataset_name)
 
 
-def test_get_dataset_info_rejects_symlinked_cache_metadata(tmp_path):
+def test_get_dataset_info_raises_with_symlinked_cache_metadata(tmp_path):
     """Test that _get_dataset_info rejects symlinked cache metadata"""
     registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["a.dat"]}})
     provider = StaticProvider(registry, tmp_path)
 
-    # symlinks to the manifest and its parent folder are rejected
-    for metadata_path, is_directory in [(MANIFEST_PATH.parent, True), (MANIFEST_PATH, False)]:
-        link = tmp_path / "sample" / metadata_path
-        link.parent.mkdir(parents=True)
+    cache_dir = tmp_path / "sample"
+    manifest = cache_dir / MANIFEST_PATH
+    # create cache directory, manifest parent, and manifest as symlinks to "unused"
+    for link, is_directory in [(cache_dir, True), (manifest.parent, True), (manifest, False)]:
+        link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to("unused", target_is_directory=is_directory)
 
-        with pytest.raises(OSError, match=re.escape(f"Cache metadata path is a symlink: {link}")):
+        # raise error because metadata path is a symlink or behind a symlinked parent folder
+        with pytest.raises(
+            OSError, match=re.escape(f"Cache metadata path is a symlink or junction: {link}")
+        ):
             provider._get_dataset_info("sample")
         assert link.is_symlink()
         link.unlink()
@@ -118,6 +123,17 @@ def test_subclass_requires_get_download_links(tmp_path):
 
     with pytest.raises(TypeError, match="_get_download_links"):
         IncompleteProvider(DatasetRegistry(), tmp_path)
+
+
+def test_list_rejects_missing_dataset_identity(tmp_path, monkeypatch):
+    """Test that list raises ValueError when _dataset_identity returns None."""
+    registry = DatasetRegistry({"sample": {"provider": "static", "paths": ["a.dat"]}})
+    # Mock the provider to return None for _dataset_identity
+    provider = StaticProvider(registry, tmp_path)
+    monkeypatch.setattr(provider, "_dataset_identity", Mock(return_value=None))
+
+    with pytest.raises(ValueError, match="Could not compute identity for dataset 'sample'"):
+        provider.list("sample")
 
 
 def test_sync_checks_paths_before_cache_write(tmp_path):
@@ -205,13 +221,12 @@ def test_fetch_preserves_downloader_key_error(tmp_path, monkeypatch):
 def test_list_fetch_rejects_dataset_name_with_slash(tmp_path, monkeypatch):
     """Test that a provider rejects a dataset name that is an alias of an already cached dataset."""
     settings = {"provider": "static", "paths": ["a.dat"]}
-    registry = DatasetRegistry({"sample": settings})
+    registry = DatasetRegistry({"sample": settings, "./sample": settings})
     provider = StaticProvider(registry, tmp_path)
     provider.list("sample")
     manifest = tmp_path / "sample" / MANIFEST_PATH
     original_manifest_bytes = manifest.read_bytes()
 
-    registry.datasets["./sample"] = settings
     get_links = Mock(side_effect=AssertionError("Unexpected metadata lookup"))
     monkeypatch.setattr(provider, "_get_download_links", get_links)
     for method in (provider.list, provider.fetch):
@@ -232,7 +247,7 @@ def test_cached_dataset_requires_new_setting(tmp_path, monkeypatch):
     provider.setting_types = {"paths": list, "ref": str}
     # patch read_manifest and _get_download_links to raise an error if either is called
     unexpected_lookup = Mock(side_effect=AssertionError("Unexpected metadata lookup"))
-    monkeypatch.setattr("qc_data.providers.base.read_manifest", unexpected_lookup)
+    monkeypatch.setattr("qc_database.providers.base.read_manifest", unexpected_lookup)
     monkeypatch.setattr(provider, "_get_download_links", unexpected_lookup)
 
     # list and fetch must reject the missing required setting before either metadata lookup.
@@ -342,6 +357,178 @@ def test_fetch_rejects_bad_checksum_and_allows_retry(tmp_path, monkeypatch):
     content = b"a.dat"
     assert provider.fetch("sample", "a.dat") == [cached_file]
     assert cached_file.read_bytes() == content
+
+
+@pytest.mark.parametrize("link", ["data", "data/a.dat"])
+def test_fetch_raises_with_symlink_below_dataset_directory(tmp_path, monkeypatch, link):
+    """Test that fetch raises before downloading when a selected path crosses a symlink."""
+    settings = {"provider": "static", "paths": ["data/a.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path / "cache")
+    # create the cache manifest by listing the dataset
+    provider.list("sample")
+    # link a folder or the file itself to a folder outside the dataset cache
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    # make file data/ or data/a.dat a symlink to the outside folder
+    linked_path = tmp_path / "cache" / "sample" / link
+    linked_path.parent.mkdir(parents=True, exist_ok=True)
+    linked_path.symlink_to(outside, target_is_directory=True)
+
+    # patch pooch.HTTPDownloader to write the file's contents to output_file
+    def write_download(url, output_file, pooch):
+        Path(output_file).write_bytes(b"data/a.dat")
+
+    download = Mock(side_effect=write_download)
+    monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
+    # check that fetch raises before downloading through symlink and downloading
+    with pytest.raises(
+        OSError, match=re.escape(f"Cache path is a symlink or junction: {linked_path}")
+    ):
+        provider.fetch("sample")
+    download.assert_not_called()
+    assert list(outside.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist only on Windows")
+@pytest.mark.parametrize("link", ["data", "data/a.dat"])
+def test_fetch_raises_with_junction_below_dataset_directory(tmp_path, monkeypatch, link):
+    """Test that fetch raises before downloading through a junction."""
+    import _winapi
+
+    settings = {"provider": "static", "paths": ["data/a.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path / "cache")
+    provider.list("sample")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    junction = tmp_path / "cache" / "sample" / link
+    junction.parent.mkdir(parents=True, exist_ok=True)
+    _winapi.CreateJunction(str(outside), str(junction))
+
+    # patch pooch.HTTPDownloader to write the file's contents to output_file
+    def write_download(url, output_file, pooch):
+        Path(output_file).write_bytes(b"data/a.dat")
+
+    download = Mock(side_effect=write_download)
+    monkeypatch.setattr(pooch.HTTPDownloader, "__call__", download)
+
+    # fetch raises before downloading through the junction
+    with pytest.raises(
+        OSError, match=re.escape(f"Cache path is a symlink or junction: {junction}")
+    ):
+        provider.fetch("sample")
+    download.assert_not_called()
+    assert list(outside.iterdir()) == []
+
+
+def test_delete_uses_saved_manifest_after_registry_changes(tmp_path):
+    """Test that delete uses the saved manifest even if the registry has changed."""
+    settings = {"provider": "static", "paths": ["data/a.dat", "b.dat", "unfetched.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    # create cache manifest by listing the dataset
+    provider.list("sample")
+    # make files in cache to be deleted an not-in-manifest file
+    cache_dir = tmp_path / "sample"
+    (cache_dir / "data").mkdir()
+    edited = cache_dir / "data/a.dat"
+    edited.write_bytes(b"local edit")
+    cached = cache_dir / "b.dat"
+    cached.touch()
+    client_file = cache_dir / "converted.npz"
+    client_file.touch()
+
+    # remove the "paths" setting from the registry to simulate a change in the dataset's settings
+    del provider.registry.datasets["sample"]["paths"]
+    with pytest.raises(FileNotFoundError, match="missing"):
+        provider.delete("sample", "missing")
+
+    assert provider.delete("sample", "data") == [edited]
+    assert not edited.parent.exists()
+    # manifest exists after deleting a folder
+    assert (cache_dir / MANIFEST_PATH).is_file()
+    # delete dataset, deletes cached files and manifest
+    assert provider.delete("sample") == [cached]
+    assert list(cache_dir.iterdir()) == [client_file]
+    assert provider.delete("sample") == []
+
+
+def test_delete_skips_symlinks_and_directories_at_listed_paths(tmp_path):
+    """Test that delete skips symlinks and directories at listed paths, but prunes empty folders."""
+    settings = {"provider": "static", "paths": ["link", "folder/a.dat", "output"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    # create cache manifest by listing the dataset
+    provider.list("sample")
+    # make a symlink and a directory at the listed paths, and a file in the output folder
+    cache_dir = tmp_path / "sample"
+    outside = tmp_path / "a.dat"
+    outside.touch()
+    (cache_dir / "link").symlink_to(outside)
+    (cache_dir / "folder").symlink_to(tmp_path, target_is_directory=True)
+    (cache_dir / "output").mkdir()
+
+    # all are symlinks or files inside symlinks, so delete should skip them and return an empty list
+    assert provider.delete("sample") == []
+    assert (cache_dir / "link").is_symlink()
+    assert (cache_dir / "folder").is_symlink()
+    assert outside.is_file()
+    assert (cache_dir / "output").is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist only on Windows")
+def test_delete_skips_junctions_and_directories_at_listed_paths(tmp_path):
+    """Test that delete skips junctions and directories at listed file paths."""
+    import _winapi
+
+    settings = {"provider": "static", "paths": ["link", "folder/a.dat", "output"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    provider.list("sample")
+
+    cache_dir = tmp_path / "sample"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "a.dat").write_bytes(b"outside")
+    # Place a junction at a listed file path and another at a listed file's parent.
+    _winapi.CreateJunction(str(outside), str(cache_dir / "link"))
+    _winapi.CreateJunction(str(outside), str(cache_dir / "folder"))
+    (cache_dir / "output").mkdir()
+
+    assert provider.delete("sample") == []
+    assert (cache_dir / "link").samefile(outside)
+    assert (cache_dir / "folder").samefile(outside)
+    assert (outside / "a.dat").read_bytes() == b"outside"
+    assert (cache_dir / "output").is_dir()
+
+
+def test_delete_can_retry_after_a_file_error(tmp_path, monkeypatch):
+    """Test that delete can retry after a file deletion error"""
+    settings = {"provider": "static", "paths": ["a.dat", "b.dat"]}
+    provider = StaticProvider(DatasetRegistry({"sample": settings}), tmp_path)
+    # create cache manifest by listing the dataset
+    provider.list("sample")
+    cache_dir = tmp_path / "sample"
+    first, second = cache_dir / "a.dat", cache_dir / "b.dat"
+    first.touch()
+    second.touch()
+
+    # needed to avoid recursion of Path.unlink when monkeypatching it
+    original_unlink = Path.unlink
+
+    def fail_on_second(path):
+        if path == second:
+            raise PermissionError("cannot delete b.dat")
+        original_unlink(path)
+
+    # patch Path.unlink to raise a PermissionError on the second file, simulating a deletion error
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail_on_second)
+        # run delete with patched ulink
+        with pytest.raises(PermissionError, match="cannot delete b.dat"):
+            provider.delete("sample")
+    assert not first.exists()
+    assert (cache_dir / MANIFEST_PATH).is_file()
+    # retry delete should (with regular unlink) remove the remaining file and the manifest
+    assert provider.delete("sample") == [second]
+    assert not cache_dir.exists()
 
 
 def test_sync_reuses_matching_manifest_without_remote_lookup(tmp_path, monkeypatch):
@@ -468,7 +655,7 @@ def test_clean_cache_skips_symlinks_and_metadata(tmp_path):
     (outside / "empty").mkdir(parents=True)
     (outside / "data").write_bytes(b"old")
 
-    # an empty folder inside .qc-data would be removed if cleanup entered it
+    # an empty folder inside .qc-database would be removed if cleanup entered it
     metadata_folder = cache_dir / MANIFEST_PATH.parent / "empty"
     metadata_folder.mkdir(parents=True)
 
@@ -484,6 +671,32 @@ def test_clean_cache_skips_symlinks_and_metadata(tmp_path):
     # the links should survive, along with the file and empty folder outside the cache
     assert (cache_dir / "linked-file").is_symlink()
     assert (cache_dir / "linked-folder").is_symlink()
+    assert (outside / "data").read_bytes() == b"old"
+    assert (outside / "empty").is_dir()
+    assert metadata_folder.is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="directory junctions exist only on Windows")
+def test_clean_cache_skips_junctions_and_metadata(tmp_path):
+    """Test that _clean_cache preserves junctions and skips the cache metadata directory."""
+    import _winapi
+
+    cache_dir = tmp_path / "sample"
+    outside = tmp_path / "outside"
+    (outside / "empty").mkdir(parents=True)
+    (outside / "data").write_bytes(b"old")
+    metadata_folder = cache_dir / MANIFEST_PATH.parent / "empty"
+    metadata_folder.mkdir(parents=True)
+
+    _winapi.CreateJunction(str(outside), str(cache_dir / "linked-file"))
+    _winapi.CreateJunction(str(outside), str(cache_dir / "linked-folder"))
+
+    info = FileDownloadInfo(url="https://example.invalid/data", checksum="sha256:" + "0" * 64)
+    old_files = {"linked-file": info, "linked-folder/data": info}
+    BaseProvider._clean_cache(cache_dir, old_files, new_files={})
+
+    assert (cache_dir / "linked-file").samefile(outside)
+    assert (cache_dir / "linked-folder").samefile(outside)
     assert (outside / "data").read_bytes() == b"old"
     assert (outside / "empty").is_dir()
     assert metadata_folder.is_dir()

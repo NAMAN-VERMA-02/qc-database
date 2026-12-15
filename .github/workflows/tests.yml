@@ -1,0 +1,45 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }} on ${{ matrix.runner.label }} (${{ matrix.runner.arch }})
+    runs-on: ${{ matrix.runner.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        runner:
+          - { label: ubuntu-24.04, arch: x64 }
+          - { label: ubuntu-24.04-arm, arch: arm64 }
+          - { label: windows-latest, arch: x64 }
+          - { label: windows-11-arm, arch: arm64 }
+          - { label: macos-15-intel, arch: x64 }
+          - { label: macos-15, arch: arm64 }
+    env:
+      # check coverage variable is true only for ubuntu-24.04 and python-3.14
+      CHECK_COVERAGE: ${{ matrix.runner.label == 'ubuntu-24.04' && matrix.python-version == '3.14' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          architecture: ${{ matrix.runner.arch }}
+      - name: Install
+        run: python -m pip install -e '.[test]'
+      - name: Test
+        if: env.CHECK_COVERAGE != 'true'
+        run: python -m pytest
+      - name: Test with branch coverage
+        if: env.CHECK_COVERAGE == 'true'
+        run: |
+          python -m pip install coverage
+          python -m coverage run --branch --source=qc_database -m pytest
+          python -m coverage report --show-missing --fail-under=100

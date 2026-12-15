@@ -6,9 +6,10 @@ from datetime import date
 
 import pytest
 
-from qc_data.providers.kernels import FileDownloadInfo
-from qc_data.providers.manifest import (
+from qc_database.providers.kernels import FileDownloadInfo
+from qc_database.providers.manifest import (
     MANIFEST_SCHEMA,
+    _typed,
     dataset_identity,
     read_manifest,
     write_manifest,
@@ -52,6 +53,12 @@ def test_dataset_identity_ignores_key_order(before, after):
     assert dataset_identity("provider", before) == dataset_identity("provider", after)
 
 
+def test_typed_rejects_none():
+    """Test that _typed raises a TypeError when passed not a valid TOML type."""
+    with pytest.raises(TypeError, match="Can't encode None of type NoneType"):
+        _typed(None)
+
+
 @pytest.mark.parametrize(
     "manifest_content",
     [
@@ -77,7 +84,7 @@ def test_read_manifest_cache_miss_for_deeply_nested_json(tmp_path):
     assert read_manifest(manifest) == (None, {})
 
 
-@pytest.mark.parametrize("missing_field", ["identity", "files"])
+@pytest.mark.parametrize("missing_field", ["schema", "identity", "files"])
 def test_read_manifest_cache_miss_for_missing_field(tmp_path, missing_field):
     """A manifest missing either required field is a cache miss."""
     manifest = tmp_path / "manifest.json"
@@ -90,6 +97,37 @@ def test_read_manifest_cache_miss_for_missing_field(tmp_path, missing_field):
     manifest.write_text(json.dumps(data), encoding="utf-8")
 
     assert read_manifest(manifest) == (None, {})
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_value"),
+    [
+        ("schema", MANIFEST_SCHEMA + 1),
+        ("schema", True),
+        ("schema", 1.0),
+        ("identity", None),
+        ("identity", "0" * 63),
+        ("identity", "z" * 64),
+        ("files", []),
+        ("files", {"a.dat": "invalid entry"}),
+        ("files", {"a.dat": {"url": "https://example.invalid/a.dat"}}),
+    ],
+)
+def test_read_manifest_cache_miss_for_invalid_metadata(tmp_path, field, invalid_value):
+    """Test that read_manifest returns a cache miss when the manifest has invalid metadata."""
+    manifest = tmp_path / "manifest.json"
+    data = {"schema": MANIFEST_SCHEMA, "identity": "0" * 64, "files": {}}
+    data[field] = invalid_value
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+
+    assert read_manifest(manifest) == (None, {})
+
+
+def test_read_manifest_propagates_read_errors(tmp_path):
+    """Test that read_manifest raises internal errors when reading the manifest fails"""
+    # read manifest that is a directory instead of a file to raise an OSError
+    with pytest.raises(OSError):
+        read_manifest(tmp_path)
 
 
 def test_read_manifest_cache_miss_for_file_and_directory_conflict(tmp_path):
@@ -108,7 +146,7 @@ def test_read_manifest_cache_miss_for_file_and_directory_conflict(tmp_path):
 
 def test_manifest_read_write_consistency(tmp_path):
     """Test that writing a manifest and reading it back gives the same information."""
-    manifest_path = tmp_path / ".qc-data" / "manifest.json"
+    manifest_path = tmp_path / ".qc-database" / "manifest.json"
     info_a = FileDownloadInfo(url="https://example.org/a", checksum="md5:" + "a" * 32)
     info_b = FileDownloadInfo(url="https://example.org/b", checksum="md5:" + "b" * 32)
     identity = dataset_identity("provider", {})

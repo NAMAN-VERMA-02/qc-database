@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import stat
 from abc import ABC, abstractmethod
+from contextlib import suppress
 from pathlib import Path
 from typing import final
 
@@ -13,7 +14,14 @@ import pooch
 from pooch.hashes import hash_matches
 
 from ..registry import DatasetRegistry
-from .kernels import FileDownloadInfo, is_valid_path_component, list_paths, validate_paths
+from .kernels import (
+    FileDownloadInfo,
+    is_link,
+    is_valid_path_component,
+    list_paths,
+    remove_empty_folders,
+    validate_paths,
+)
 from .manifest import MANIFEST_PATH, dataset_identity, read_manifest, write_manifest
 
 
@@ -145,10 +153,21 @@ class BaseProvider(ABC):
         ------
         FileNotFoundError
             If ``path`` is not a file or folder of the dataset.
+        OSError
+            If a directory occupies a selected file's path, a file blocks a parent directory, or a
+            selected path crosses a symlink or junction below the dataset directory.
         """
         cache_dir, files2urls, file_paths = self._sync_cache_and_list_paths(name, path, recursive)
         # keep only requested files, skip directories returned by list_paths
         files2fetch = {file: files2urls[file] for file in file_paths if file in files2urls}
+
+        # check every component of the selected paths, so Pooch never writes through a link
+        for entry in files2fetch:
+            current_path = cache_dir
+            for path_component in entry.split("/"):
+                current_path = current_path / path_component
+                if is_link(current_path):
+                    raise OSError(f"Cache path is a symlink or junction: {current_path}")
 
         downloader = pooch.create(
             path=cache_dir,
@@ -164,6 +183,84 @@ class BaseProvider(ABC):
                 # show dataset name, entry name and original error (so file and key are visible)
                 raise ValueError(f"Could not download {entry!r} from dataset {name!r}.") from error
         return local_paths
+
+    @final
+    def delete(self, name: str, path: str = "") -> list[Path]:
+        """Delete cached files listed in the manifest and prune empty parent directories.
+
+        Deletion works offline using the version recorded in the saved manifest. It checks
+        that the dataset is registered with this provider without comparing the current
+        registry identity with the saved identity. Listed files under the requested path
+        are removed even if locally edited. Missing files, directories found where the
+        manifest lists a file, and paths that cross a symlink or Windows junction are skipped.
+
+        Parameters
+        ----------
+        name : str
+            Dataset name in the provider's registry.
+        path : str, optional
+            File or folder relative to the dataset root. Defaults to the whole dataset,
+            which also removes the manifest.
+
+        Returns
+        -------
+        list[Path]
+            Local paths of the files deleted, in sorted order. A missing or invalid manifest returns
+            an empty list.
+
+        Raises
+        ------
+        KeyError
+            If the registry has no dataset called ``name``.
+        ValueError
+            If the dataset name is invalid or the dataset belongs to another provider.
+        FileNotFoundError
+            If a valid manifest lists no file at or below the requested nonempty ``path``.
+        OSError
+            If the dataset directory, the manifest, or its parent is a symlink or Windows junction,
+            the manifest cannot be read, or a file cannot be deleted. If file deletion fails, the
+            manifest is kept.
+        """
+        # skip identity check with _get_dataset_info so deletion works even if registry changes
+        # A missing required setting would raise ValueError otherwise.
+        _, cache_dir, _ = self._get_dataset_info(name, include_identity=False)
+        manifest = cache_dir / MANIFEST_PATH
+        identity, files = read_manifest(manifest)
+        # If invalid or missing manifest do not delete anything
+        if identity is None:
+            return []
+
+        path = path.strip("/")
+        deleted = []
+        for entry in list_paths(files, path, recursive=True):
+            current_path = cache_dir
+            try:
+                # for a given entry navigate from the cache root to its path, checking for symlinks
+                for path_component in entry.split("/"):
+                    current_path = current_path / path_component
+                    # if path is a symlink or a junction, skip the entry
+                    if is_link(current_path):
+                        break
+                # for didnt break, process the entry
+                else:
+                    mode = current_path.lstat().st_mode
+                    if stat.S_ISDIR(mode):
+                        continue
+                    current_path.unlink()
+                    deleted.append(current_path)
+                    # go up from deleted file to dataset cache root, removing if folder is empty
+                    with suppress(OSError):
+                        remove_empty_folders(cache_dir / parent for parent in Path(entry).parents)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+
+        # No path given means whole-dataset deletion, the loop above deleted all cached files.
+        # Now delete the manifest and prune its empty parent folders.
+        if not path:
+            manifest.unlink(missing_ok=True)
+            with suppress(OSError):
+                remove_empty_folders(cache_dir / parent for parent in MANIFEST_PATH.parents)
+        return deleted
 
     def _sync_cache_and_list_paths(
         self, name: str, path: str, recursive: bool
@@ -186,7 +283,10 @@ class BaseProvider(ABC):
             The cache directory, download information for each file, and the sorted paths relative
             to the dataset. If ``path`` is a file, only that path.
         """
-        dataset_info, cache_dir, db_identity = self._get_dataset_info(name)
+        dataset_info, cache_dir, db_identity = self._get_dataset_info(name, include_identity=True)
+        # dataset identity is needed to check if the cached manifest is still valid
+        if db_identity is None:
+            raise ValueError(f"Could not compute identity for dataset {name!r}")
         # if cached manifest matches current dataset identity, use it to list
         manifest = cache_dir / MANIFEST_PATH
         cached_db_identity, cached_files2urls = read_manifest(manifest)
@@ -233,7 +333,8 @@ class BaseProvider(ABC):
                     continue
                 # value storing type (file, folder, symlink) and permissions of the path
                 file_mode_bits = path.lstat().st_mode
-                if stat.S_ISDIR(file_mode_bits):
+                # skip folders that are symlinks or junctions, so they are not inspected or removed
+                if stat.S_ISDIR(file_mode_bits) and not is_link(path):
                     folders_to_inspect.append(path)
                     folders_to_check_for_removal.append(path)
                 # check for regular files only, skip symlinks and other special files
@@ -256,23 +357,25 @@ class BaseProvider(ABC):
                     path.unlink()
 
         # removing children first lets us remove their newly empty parents
-        for folder in reversed(folders_to_check_for_removal):
-            if not any(folder.iterdir()):
-                folder.rmdir()
+        remove_empty_folders(reversed(folders_to_check_for_removal))
 
-    def _get_dataset_info(self, name: str) -> tuple[dict, Path, str]:
-        """Retrieve the dataset information, its cache directory, and its identity.
+    def _get_dataset_info(
+        self, name: str, *, include_identity: bool = True
+    ) -> tuple[dict, Path, str | None]:
+        """Retrieve the dataset settings, cache directory, and optional identity.
 
         Parameters
         ----------
         name : str
             Dataset name in the provider's registry.
+        include_identity : bool, optional
+            Compute the identity from the current registry settings. Defaults to True.
 
         Returns
         -------
-        tuple[dict, Path, str]
-            A tuple with the dataset information as a dictionary, the cache directory
-            path, and the dataset identity, in that order.
+        tuple[dict, Path, str | None]
+            A tuple with the dataset information as a dictionary, the cache directory path, and the
+            dataset identity, in that order. If ``include_identity`` is False, the identity is None.
         """
         dataset = self.registry.datasets[name]
         if not is_valid_path_component(name):
@@ -283,13 +386,13 @@ class BaseProvider(ABC):
             raise ValueError(
                 f"Dataset {name!r} needs provider {declared!r}, current provider is {self.provider!r}"
             )
-        db_identity = self._dataset_identity(name, dataset)
+        db_identity = self._dataset_identity(name, dataset) if include_identity else None
 
         cache_dir = self.cache_root / name
         manifest = cache_dir / MANIFEST_PATH
-        for location in (manifest.parent, manifest):
-            if location.is_symlink():
-                raise OSError(f"Cache metadata path is a symlink: {location}")
+        for location in (cache_dir, manifest.parent, manifest):
+            if is_link(location):
+                raise OSError(f"Cache metadata path is a symlink or junction: {location}")
         return dataset, cache_dir, db_identity
 
     def _dataset_identity(self, name: str, dataset: dict) -> str:
@@ -337,7 +440,7 @@ class BaseProvider(ABC):
 
         provider_class = type(self)
         # make identity hash with full class name and the selected settings
-        # e.g. ("qc_data.providers.github.GitHubProvider", {"repo": "my-repo"})
+        # e.g. ("qc_database.providers.github.GitHubProvider", {"repo": "my-repo"})
         return dataset_identity(
             f"{provider_class.__module__}.{provider_class.__qualname__}",
             settings,

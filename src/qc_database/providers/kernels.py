@@ -1,14 +1,26 @@
-"""Kernel functions for QC-Data providers."""
+"""Kernel functions for qc-database providers."""
 
-from collections.abc import Collection
+import stat
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 from string import hexdigits
 
-# Top-level folder with qc-data's own files (the manifest) in each dataset cache directory
-RESERVED_DIR = ".qc-data"
+from ..utils import normalize_and_casefold_string
+
+# Top-level folder with qc-database's own files (the manifest) in each dataset cache directory
+RESERVED_DIR = ".qc-database"
+
+# Windows reserves these device names even when they have a file extension.
+_WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"
+}
 
 # Hex digest length of each supported checksum algorithm.
 DIGEST_LENGTHS = {"md5": 32, "sha256": 64}
+
+# Reparse tag of a Windows directory junction, stat.IO_REPARSE_TAG_MOUNT_POINT on Windows only
+_WINDOWS_JUNCTION_TAG = 0xA0000003
 
 
 @dataclass(frozen=True)
@@ -40,7 +52,7 @@ class FileDownloadInfo:
 
         if isinstance(self.checksum, str):
             algorithm, _, digest = self.checksum.partition(":")
-            # check that algorthm is supported, digest has the expected length, and only hex digits
+            # check that algorithm is supported, digest has the expected length, and only hex digits
             expected_length = DIGEST_LENGTHS.get(algorithm.lower())
             if len(digest) == expected_length and all(char in hexdigits for char in digest):
                 return
@@ -48,6 +60,47 @@ class FileDownloadInfo:
             f"Invalid checksum {self.checksum!r}: expected 'md5:<hex digest>' or "
             "'sha256:<hex digest>'"
         )
+
+
+def is_link(path: Path) -> bool:
+    """Return True if path is a symlink or a Windows directory junction, False otherwise.
+
+    Parameters
+    ----------
+    path : Path
+        Path to check. A missing path is not a link.
+
+    Returns
+    -------
+    bool
+        True if the path is a symlink or a junction, False otherwise.
+    """
+    try:
+        status = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    # st_reparse_tag exists only on Windows
+    reparse_tag = getattr(status, "st_reparse_tag", 0)
+    return stat.S_ISLNK(status.st_mode) or reparse_tag == _WINDOWS_JUNCTION_TAG
+
+
+def remove_empty_folders(folders: Iterable[Path]) -> None:
+    """Remove empty directories in the supplied order, skipping links and nonempty folders.
+
+    Parameters
+    ----------
+    folders : iterable of Path
+        Candidate directories, with children before their parents.
+
+    Raises
+    ------
+    OSError
+        If an empty directory cannot be removed or a candidate cannot be inspected.
+    """
+    for folder in folders:
+        if is_link(folder) or any(folder.iterdir()):
+            continue
+        folder.rmdir()
 
 
 def list_paths(
@@ -108,9 +161,10 @@ def validate_paths(file_paths: Collection[str]) -> None:
     """Check that every file path of a collection can be saved safely in cache directory.
 
     Each path must name a file and be relative, with no empty components, ``.``, or ``..``. Paths
-    cannot contain backslashes, colons, or NUL, and no component can end with a dot or a space,
-    as Windows drops it. Files cannot be in the reserved :const:`RESERVED_DIR` folder. Paths are
-    compared case-insensitively, so the cache looks the same on every file system.
+    cannot contain backslashes, colons, NUL, or other Windows-reserved characters. No component
+    can end with a dot or a space, as Windows drops it, or be a Windows device name such as ``CON``
+    or ``NUL.txt``. Files cannot be in the reserved :const:`RESERVED_DIR` folder. Paths are
+    compared case-insensitively after Unicode normalization.
 
     Parameters
     ----------
@@ -142,13 +196,16 @@ def validate_paths(file_paths: Collection[str]) -> None:
                 f"Invalid dataset path {path!r}, it is inside the reserved {RESERVED_DIR!r} folder"
             )
         if not all(is_valid_path_component(part) for part in parts):
-            raise ValueError(f"Invalid dataset path {path!r}. Use a normalized relative path.")
+            raise ValueError(f"Invalid dataset path {path!r}. Use portable file and folder names.")
 
-        # check that file paths are distinct case-insensitively
-        path_key = path.casefold()
+        # Collapses equivalent spellings such as "café.csv" and "cafe\u0301.csv".
+        path_key = normalize_and_casefold_string(path)
         previous_path = seen_file_paths.get(path_key)
         if previous_path is not None and previous_path != path:
-            raise ValueError(f"{previous_path!r} and {path!r} collide case-insensitively.")
+            raise ValueError(
+                f"{previous_path!r} and {path!r} collide case-insensitively after Unicode "
+                "normalization."
+            )
         seen_file_paths[path_key] = path
 
     # for each parent folder of each path, check that the folder is not a file in file_paths,
@@ -158,7 +215,7 @@ def validate_paths(file_paths: Collection[str]) -> None:
         parent_dir = path
         while "/" in parent_dir:
             parent_dir = parent_dir.rsplit("/", 1)[0]
-            parent_key = parent_dir.casefold()
+            parent_key = normalize_and_casefold_string(parent_dir)
             seen_parent = seen_folders.get(parent_key)
             # stop checking parents if we reach a parent that is already a parent of a previous path
             if seen_parent == parent_dir:
@@ -172,7 +229,8 @@ def validate_paths(file_paths: Collection[str]) -> None:
             # check that the parent folder is spelled the same in every path
             if seen_parent is not None:
                 raise ValueError(
-                    f"Folders {seen_parent!r} and {parent_dir!r} collide case-insensitively."
+                    f"Folders {seen_parent!r} and {parent_dir!r} collide case-insensitively "
+                    "after Unicode normalization."
                 )
             seen_folders[parent_key] = parent_dir
 
@@ -190,10 +248,19 @@ def is_valid_path_component(name: str) -> bool:
     bool
         True if the name is valid, False otherwise.
     """
-    # filename not empty, not . or .., and does not contain / \ : NUL
-    # ending with . or space is dropped on Windows so it is not allowed
-    return (
-        name not in ("", ".", "..")
-        and not name.endswith((".", " "))
-        and not any(char in name for char in ("/", "\\", ":", "\0"))
-    )
+    # reject empty names, names ending with a dot or space (including "." and "..")
+    if not name or name.endswith((".", " ")):
+        return False
+
+    # reject names with invalid characters
+    forbidden_characters = ("/", "\\", ":", "*", "?", '"', "<", ">", "|")
+    if any(char in name for char in forbidden_characters):
+        return False
+
+    # reject control characters U+0000 through U+001F
+    if any(ord(char) < 32 for char in name):
+        return False
+
+    # reject device names (e.g. Windows treats "NUL .txt" as the device "NUL").
+    base_name = name.partition(".")[0].rstrip(" ").upper()
+    return base_name not in _WINDOWS_DEVICE_NAMES
