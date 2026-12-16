@@ -33,3 +33,40 @@ def get_highest_release_tag(ref: str | None = None) -> str:
         if STABLE_VERSION.fullmatch(tag[1:]):
             return tag
     return ""
+
+
+def collect_pr_labels_and_unmatched_commits(
+    commits: list[str], prs_by_sha: dict[str, list[dict]]
+) -> tuple[dict[int, list[dict]], list[str]]:
+    """For the given commits return labels by PR number and the commit SHAs with no associated PR.
+
+    Parameters:
+    -----------
+    commits : list[str]
+        A list of commit SHAs to match against merged PRs.
+    prs_by_sha : dict[str, list[dict]]
+        Maps each commit SHA in commits to a list of matching merged PRs. For example, if abc123
+        belongs to PR #42 and def456 has no matching PR::
+
+            {
+                "abc123": [{"number": 42, "labels": [{"name": "release:patch-fix"}]}],
+                "def456": [],
+            }
+
+    Returns:
+    --------
+    tuple[dict[int, list[dict]], list[str]]
+        A tuple containing a dictionary mapping each PR number to its associated labels and a list
+        of commit SHAs that do not have a matching PR.
+    """
+    # Initialize a dictionary to store labels for each PR
+    labels_by_pr = {}
+    unmatched_commits = []
+    for commit in commits:
+        prs = prs_by_sha[commit]
+        if not prs:
+            unmatched_commits.append(commit)
+        for pr in prs:
+            if pr["number"] not in labels_by_pr:
+                labels_by_pr[pr["number"]] = pr["labels"]
+    return labels_by_pr, unmatched_commits
