@@ -105,3 +105,22 @@ def is_version_approval_required(
     if base_tag and proposed_parts <= previous_parts:
         raise ValueError(f"The proposed version must be greater than {previous_version}.")
     return proposed_parts[0] > previous_parts[0] or changes_require_approval
+
+
+def format_unmatched_commits(commits: list[str]) -> str:
+    """List commits without a merged PR in the workflow summary.
+
+    Parameters
+    ----------
+    commits : list[str]
+        List of unmatched commit SHAs to format for the summary.
+
+    Returns
+    -------
+    str
+        Formatted string of commits without a matching merged PR.
+    """
+    if not commits:
+        return ""
+    shas = "\n".join(f"- `{sha}`" for sha in commits)
+    return f"\n\n**Commits without a matching merged PR**\n\n{shas}"
