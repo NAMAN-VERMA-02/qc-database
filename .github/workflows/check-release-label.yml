@@ -1,0 +1,33 @@
+name: Check release label
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  # Use a unique group for each PR and its commit hash to avoid race conditions
+  group: release-label-${{ github.ref }}-${{ github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  classify:
+    name: Release classification
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check the current labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          # fetch the PR's current labels (even on a rerun)
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
+          # fail unless exactly one label is found to be a release: label
+          python3 .github/scripts/check_release_label.py <<< "$pr"
