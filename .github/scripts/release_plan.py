@@ -70,3 +70,38 @@ def collect_pr_labels_and_unmatched_commits(
             if pr["number"] not in labels_by_pr:
                 labels_by_pr[pr["number"]] = pr["labels"]
     return labels_by_pr, unmatched_commits
+
+
+def is_version_approval_required(
+    proposed_version: str, base_tag: str, *, changes_require_approval: bool = False
+) -> bool:
+    """Validate a proposed release version and return whether it needs approval.
+
+    Parameters
+    ----------
+    proposed_version : str
+        Version entered by a maintainer or computed from PR labels, such as "1.2.0".
+    base_tag : str
+        Highest release tag reachable from the commit being released, such as "v1.1.0",
+        or an empty string before the first release.
+    changes_require_approval : bool
+        Whether the changes themselves need review, for example because a PR has a breaking label.
+
+    Returns
+    -------
+    bool
+        True if the major number increases or the changes require approval.
+
+    Raises
+    ------
+    ValueError
+        If the proposed version is not a stable X.Y.Z version or does not advance past base_tag.
+    """
+    if not STABLE_VERSION.fullmatch(proposed_version):
+        raise ValueError(f"The proposed version {proposed_version} is not a stable X.Y.Z version.")
+    previous_version = base_tag.removeprefix("v") or "0.0.0"
+    previous_parts = tuple(map(int, previous_version.split(".")))
+    proposed_parts = tuple(map(int, proposed_version.split(".")))
+    if base_tag and proposed_parts <= previous_parts:
+        raise ValueError(f"The proposed version must be greater than {previous_version}.")
+    return proposed_parts[0] > previous_parts[0] or changes_require_approval
