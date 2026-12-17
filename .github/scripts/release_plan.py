@@ -10,7 +10,9 @@ from check_release_label import (
     PATCH,
     get_pr_release_label,
 )
+from fetch_release_prs import fetch_merged_prs, fetch_prs_for_commit
 
+FIRST_VERSION = "0.1.0"
 NUMBER = r"(?:0|[1-9][0-9]*)"
 STABLE_VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}")
 
@@ -216,3 +218,102 @@ def propose_scheduled_release(
         return "", f"All changes since {base_tag} are labeled {NO_RELEASE}.", False
     summary = f"Weekly release {proposed_version} from changes since {base_tag}."
     return proposed_version, summary, MAJOR in release_labels
+
+
+def choose_release_version(
+    repository: str, branch: str, proposed_version: str = ""
+) -> tuple[str, str, bool]:
+    """Return the version to release, the summary, and whether the release needs approval.
+
+    Tags and commits are read from the local Git checkout, which must be a clone of repository. PR
+    labels are read from GitHub.
+
+    The version is the one proposed by a maintainer or, if none is given, the one computed from the
+    labels of merged PRs since the highest release tag in the history of HEAD. It is empty if
+    this run should not release anything, and the summary explains why.
+
+    Parameters
+    ----------
+    repository : str
+        The GitHub repository to read PRs from, such as "theochem/qc-database".
+    branch : str
+        The branch to search for merged PRs.
+    proposed_version : str
+        Version entered by a maintainer, such as "1.2.0", or an empty string to compute it from PR
+        labels. Defaults to an empty string.
+
+    Returns
+    -------
+    tuple[str, str, bool]
+        The version to release, the summary, and a boolean indicating whether approval is needed.
+
+    Raises
+    ------
+    ValueError
+        If the proposed version is not a stable X.Y.Z version or does not advance past the highest
+        release tag, or if no version is proposed and any PR has conflicting labels or no release
+        label. Requesting the same version again on the tagged commit skips the release.
+    """
+    base_tag = get_highest_release_tag("HEAD")
+    commit_range = f"{base_tag}..HEAD" if base_tag else "HEAD"
+    # List commits since last release, newest first. For merged branches, list only merge commits.
+    commits = subprocess.check_output(
+        ["git", "rev-list", "--first-parent", commit_range], text=True
+    ).splitlines()
+    # Don't propose a release when no previous release exists and a version is not proposed
+    if not base_tag and not proposed_version:
+        summary = (
+            "No version is proposed and no vX.Y.Z release tag was found in the history of "
+            f"`{branch}`.\n"
+            f"To make the first release, run **Weekly release** manually from "
+            f"`{branch}` with version `{FIRST_VERSION}`."
+        )
+        return "", summary, False
+
+    # Allow a maintainer to request the same version again on the tagged commit.
+    same_version_rerun = not commits and f"v{proposed_version}" == base_tag
+    increases_major = False
+    if proposed_version and not same_version_rerun:
+        increases_major = is_version_approval_required(proposed_version, base_tag)
+
+    if not commits:
+        return "", f"HEAD is already released as {base_tag}, so there is nothing to release.", False
+
+    print(f"Looking up merged PRs for {len(commits)} commits on {branch}.", flush=True)
+    # map each merge commit to its merged PRs
+    prs_by_sha = fetch_merged_prs(repository, branch, pr_nums=len(commits))
+    # fetch PRs for commits that are not merge commits, add them to prs_by_sha
+    for commit in commits:
+        if commit not in prs_by_sha:
+            prs_by_sha[commit] = fetch_prs_for_commit(repository, branch, commit)
+
+    # collect the labels of each merged PR, and commits that were directly pushed to the branch
+    labels_by_pr, unmatched_commits = collect_pr_labels_and_unmatched_commits(commits, prs_by_sha)
+    # If maintainer manually proposed a version
+    if proposed_version:
+        if base_tag:
+            summary = f"Maintainer selected {proposed_version} after {base_tag}."
+        else:
+            summary = f"Preparing the first release, {proposed_version}."
+        if increases_major:
+            summary += " The major version increase requires additional approval."
+        # ask for confirmation if any PR has a breaking label, and name those PRs in the summary
+        changes_require_approval = False
+        for number, pr_labels in labels_by_pr.items():
+            if any(label["name"] == MAJOR for label in pr_labels):
+                changes_require_approval = True
+                summary += f"\n\nPR #{number} is labeled `{MAJOR}` and requires approval."
+        summary += format_unmatched_commits(unmatched_commits)
+    else:
+        proposed_version, summary, changes_require_approval = propose_scheduled_release(
+            base_tag, labels_by_pr, unmatched_commits
+        )
+        # no version change is needed, but unmatched commits may require version bump (ask user)
+        if not proposed_version:
+            return "", summary, changes_require_approval
+
+    # check for aproval now that changes are known
+    requires_approval = is_version_approval_required(
+        proposed_version, base_tag, changes_require_approval=changes_require_approval
+    )
+    return proposed_version, summary, requires_approval
