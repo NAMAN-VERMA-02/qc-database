@@ -3,6 +3,14 @@
 import re
 import subprocess
 
+from check_release_label import (
+    MAJOR,
+    MINOR,
+    NO_RELEASE,
+    PATCH,
+    get_pr_release_label,
+)
+
 NUMBER = r"(?:0|[1-9][0-9]*)"
 STABLE_VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}")
 
@@ -124,3 +132,87 @@ def format_unmatched_commits(commits: list[str]) -> str:
         return ""
     shas = "\n".join(f"- `{sha}`" for sha in commits)
     return f"\n\n**Commits without a matching merged PR**\n\n{shas}"
+
+
+def propose_scheduled_release(
+    base_tag: str, labels_by_pr: dict[int, list[dict]], unmatched_commits: list[str]
+) -> tuple[str, str, bool]:
+    """Return the version proposed by PR labels, the summary, and whether changes need review.
+
+    The proposed version is computed from the labels of merged PRs since the base_tag. If any merged
+    PR has conflicting labels or no release label, it raises a ValueError. If there are commits
+    without a matching merged PR (e.g. directly pushed to main) the boolean indicating that review
+    is set to True.
+
+    Parameters
+    ----------
+    base_tag : str
+        The base tag from which to calculate the proposed version.
+    labels_by_pr : dict[int, list[dict]]
+        A dictionary mapping PR numbers to their labels for merged PRs since the base_tag.
+    unmatched_commits : list[str]
+        A list of commit SHAs that do not have a matching merged PR since the base_tag.
+
+    Returns
+    -------
+    tuple[str, str, bool]
+        The proposed version, the summary, and a boolean indicating whether changes need review.
+
+    Raises
+    ------
+    ValueError
+        If any PR has conflicting labels or no release label.
+    """
+    release_label_by_pr = {}
+    label_errors = []
+    # for each PR, get its release label
+    for number, pr_labels in labels_by_pr.items():
+        try:
+            release_label_by_pr[number] = get_pr_release_label(pr_labels)
+        except ValueError as error:
+            label_errors.append(f"PR #{number}: {error}")
+    if label_errors:
+        details = "\n".join(label_errors)
+        unmatched = format_unmatched_commits(unmatched_commits)
+        raise ValueError(
+            f"Release needs maintainer review:\n{details}{unmatched}\n\n"
+            "Correct the PR labels and rerun, or manually dispatch a reviewed version."
+        )
+    # propose new version based on the highest bump requested by merged PRs since the base_tag
+    release_labels = set(release_label_by_pr.values())
+    major, minor, patch = map(int, base_tag.removeprefix("v").split("."))
+    if MAJOR in release_labels and major > 0:
+        bump, proposed_version = "major", f"{major + 1}.0.0"
+    # If the base tag is 0.x.y, a major bump is treated as a minor bump
+    elif MAJOR in release_labels or MINOR in release_labels:
+        bump, proposed_version = "minor", f"{major}.{minor + 1}.0"
+    elif PATCH in release_labels:
+        bump, proposed_version = "patch", f"{major}.{minor}.{patch + 1}"
+    else:
+        bump, proposed_version = "none", ""
+
+    # if unmatched commits exist, fail and generate summary
+    if unmatched_commits:
+        if proposed_version:
+            summary = f"**Proposed version `{proposed_version}`** ({bump} bump from `{base_tag}`)."
+            review_instructions = (
+                "These commits will ship. Approve if the proposed bump covers them. "
+                "To choose a different version, reject and run **Weekly release** manually."
+            )
+        else:
+            summary = "**No version change proposed.** No classified PR requests a release."
+            review_instructions = (
+                "Review these commits. Approve to skip this release, or reject and run "
+                "**Weekly release** manually with a reviewed version."
+            )
+        if release_label_by_pr:
+            summary += "\n\n**Classified PRs**\n\n" + "\n".join(
+                f"- PR #{number} selected `{label}`"
+                for number, label in release_label_by_pr.items()
+            )
+        summary += f"{format_unmatched_commits(unmatched_commits)}\n\n{review_instructions}"
+        return proposed_version, summary, True
+    if not proposed_version:
+        return "", f"All changes since {base_tag} are labeled {NO_RELEASE}.", False
+    summary = f"Weekly release {proposed_version} from changes since {base_tag}."
+    return proposed_version, summary, MAJOR in release_labels
