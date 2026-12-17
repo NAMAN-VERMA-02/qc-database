@@ -1,0 +1,86 @@
+name: Build and test distributions
+
+on:
+  # for PR, dont set version, builds, checks and tests the distributions
+  pull_request:
+  # requested manually, ask for the version to build and test
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build and test locally on the runner"
+        required: true
+        type: string
+        default: "0.1.0"
+  # for the publish workflow, must be called with 'version' and 'use_tag_version' inputs
+  workflow_call:
+    inputs:
+      version:
+        description: "Expected version of the built distributions"
+        required: true
+        type: string
+      use_tag_version:
+        description: "Let the build backend read the version from the checked-out Git tag"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      # if no input version is provided, use a dev version based on the run number
+      VERSION: ${{ inputs.version || format('0.1.0.dev{0}', github.run_number) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Build the sdist and build the wheel from it
+        env:
+          USE_TAG_VERSION: ${{ inputs.use_tag_version }}
+        run: |
+          python -m pip install build twine
+          if [[ "$USE_TAG_VERSION" != "true" ]]; then
+            export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_QC_DATABASE="$VERSION"
+          fi
+          python -m build
+          python -m twine check --strict "dist/qc_database-$VERSION.tar.gz" "dist/qc_database-$VERSION-py3-none-any.whl"
+      - name: Test the installed wheel in a clean environment
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-test"
+          python="$RUNNER_TEMP/wheel-test/bin/python"
+          "$python" -m pip install "./dist/qc_database-$VERSION-py3-none-any.whl[test]"
+          "$python" - <<'PY'
+          import os
+          from importlib.metadata import version
+
+          import qc_database
+
+          installed = version("qc-database")
+          if installed != os.environ["VERSION"]:
+              raise SystemExit(f"Expected {os.environ['VERSION']}, installed {installed}")
+          print(f"Testing {qc_database.__file__} ({installed})")
+          PY
+          "$python" -m pytest tests
+      - name: Record commit, version and hashes
+        run: |
+          {
+            echo "Commit: $GITHUB_SHA"
+            echo
+            echo "Version: $VERSION"
+            echo
+            echo '~~~'
+            sha256sum dist/*
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
