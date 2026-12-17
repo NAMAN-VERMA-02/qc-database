@@ -8,8 +8,8 @@ from urllib.parse import urlencode
 def fetch_merged_prs(repository: str, branch: str, pr_nums: int = 100) -> dict[str, list[dict]]:
     """Fetch recent merged PRs and their labels in bulk, indexed by merge commit SHA.
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     repository : str
         The GitHub repository name.
     branch : str
@@ -17,8 +17,8 @@ def fetch_merged_prs(repository: str, branch: str, pr_nums: int = 100) -> dict[s
     pr_nums : int, optional
         The number of PRs to fetch. Defaults to 100.
 
-    Returns:
-    --------
+    Returns
+    -------
     dict[str, list[dict]]
         A dictionary mapping each merge commit SHA to a list of its associated PRs and their labels.
     """
@@ -53,15 +53,16 @@ def fetch_merged_prs(repository: str, branch: str, pr_nums: int = 100) -> dict[s
 def fetch_prs_for_commit(repository: str, branch: str, commit: str) -> list[dict]:
     """Ask GitHub which merged PRs are associated with a commit.
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     repository : str
         The GitHub repository name.
     branch : str
         The branch to search for merged PRs.
     commit : str
         The commit SHA to search for associated PRs.
-    Returns:
+
+    Returns
     -------
     list[dict]
         A list of PRs merged into the specified branch that are associated with the given commit,
