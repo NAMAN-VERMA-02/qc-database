@@ -1,7 +1,41 @@
-"""Choose a stable release version for the checked-out commit of the default branch."""
+"""Plan a weekly release or report the highest stable release tag.
 
+With ``--latest-tag REF``, the script prints the highest vX.Y.Z tag on the first-parent history
+of REF to standard output and exits. If no tag matches, it prints an empty line. Omit REF to search
+all repository tags.
+
+When called without arguments, the script plans a release. It reads these settings from the GitHub
+Actions workflow:
+
+- ``DEFAULT_BRANCH``: The branch to release from. The workflow must be run on this branch.
+- ``GITHUB_REPOSITORY``: The repository to read PRs from, such as "theochem/qc-database".
+- ``PROPOSED_VERSION``: The version entered by a maintainer, or empty in a scheduled run.
+
+If ``PROPOSED_VERSION`` is empty, the version is computed from the labels of merged PRs since the
+last release. In that case, a PR with conflicting labels or no release label is an error, and
+commits without a merged PR require approval. It is also an error if the version is invalid or its
+tag already exists.
+
+The last release is the highest vX.Y.Z tag on the main line of the branch. The main line has the
+commits made directly on the branch and its merge commits, but not the commits of merged branches.
+
+The script prints the decision to standard output for the job log. If the planner rejects a version
+or PR label, it prints the error to standard error and exits. In either case, it appends the message
+to the file named by ``GITHUB_STEP_SUMMARY`` for display on the workflow run's Summary page.
+On success, it also writes the following outputs to the file named by ``GITHUB_OUTPUT`` for later
+workflow jobs:
+
+- ``version``: The version to tag, or empty to skip tagging.
+- ``requires_approval``: Whether a maintainer must approve the release, or the decision to skip it.
+- ``base_tag``: The first-parent release tag used to choose the version, or empty before the first
+  release. The workflow checks the default branch again before tagging.
+"""
+
+import os
 import re
 import subprocess
+import sys
+from pathlib import Path
 
 from check_release_label import (
     MAJOR,
@@ -18,11 +52,11 @@ STABLE_VERSION = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}")
 
 
 def get_highest_release_tag(ref: str | None = None) -> str:
-    """Return the highest vX.Y.Z tag in the history of the given branch or commit.
+    """Return the highest vX.Y.Z tag on the main line of the given branch or commit.
 
-    The search includes the commit itself and all its ancestors, even those from
-    before the branch was created. If ref is omitted, search all repository tags.
-    Return an empty string if no tag matches.
+    The main line has the commits made directly on the branch and its merge commits. Tags on the
+    commits of merged branches are ignored. If ref is omitted, search all repository tags. Return an
+    empty string if no tag matches.
 
     Parameters
     ----------
@@ -36,11 +70,17 @@ def get_highest_release_tag(ref: str | None = None) -> str:
         The highest vX.Y.Z tag, or an empty string if none exists.
     """
     command = ["git", "tag", "--list", "v*", "--sort=-v:refname"]
-    if ref is not None:
-        command.extend(["--merged", ref])
-    tags = subprocess.check_output(command, text=True)
-    for tag in tags.splitlines():
-        if STABLE_VERSION.fullmatch(tag[1:]):
+    tags = subprocess.check_output(command, text=True).splitlines()
+    release_tags = [tag for tag in tags if STABLE_VERSION.fullmatch(tag[1:])]
+    if ref is None:
+        return release_tags[0] if release_tags else ""
+
+    command = ["git", "rev-list", "--first-parent", ref]
+    main_line = subprocess.check_output(command, text=True).splitlines()
+    for tag in release_tags:
+        # get the commit that the tag points to
+        commit = subprocess.check_output(["git", "rev-list", "-n", "1", tag], text=True).strip()
+        if commit in main_line:
             return tag
     return ""
 
@@ -50,8 +90,8 @@ def collect_pr_labels_and_unmatched_commits(
 ) -> tuple[dict[int, list[dict]], list[str]]:
     """For the given commits return labels by PR number and the commit SHAs with no associated PR.
 
-    Parameters:
-    -----------
+    Parameters
+    ----------
     commits : list[str]
         A list of commit SHAs to match against merged PRs.
     prs_by_sha : dict[str, list[dict]]
@@ -63,8 +103,8 @@ def collect_pr_labels_and_unmatched_commits(
                 "def456": [],
             }
 
-    Returns:
-    --------
+    Returns
+    -------
     tuple[dict[int, list[dict]], list[str]]
         A tuple containing a dictionary mapping each PR number to its associated labels and a list
         of commit SHAs that do not have a matching PR.
@@ -92,7 +132,7 @@ def is_version_approval_required(
     proposed_version : str
         Version entered by a maintainer or computed from PR labels, such as "1.2.0".
     base_tag : str
-        Highest release tag reachable from the commit being released, such as "v1.1.0",
+        Highest release tag on the main line of the commit being released, such as "v1.1.0",
         or an empty string before the first release.
     changes_require_approval : bool
         Whether the changes themselves need review, for example because a PR has a breaking label.
@@ -142,9 +182,9 @@ def propose_scheduled_release(
     """Return the version proposed by PR labels, the summary, and whether changes need review.
 
     The proposed version is computed from the labels of merged PRs since the base_tag. If any merged
-    PR has conflicting labels or no release label, it raises a ValueError. If there are commits
-    without a matching merged PR (e.g. directly pushed to main) the boolean indicating that review
-    is set to True.
+    PR has conflicting labels or no release label, it raises a ValueError. The boolean is True if
+    there are commits without a matching merged PR (e.g. directly pushed to main) or a PR has a
+    breaking label.
 
     Parameters
     ----------
@@ -193,7 +233,7 @@ def propose_scheduled_release(
     else:
         bump, proposed_version = "none", ""
 
-    # if unmatched commits exist, fail and generate summary
+    # if unmatched commits exist, list them in the summary and ask for approval
     if unmatched_commits:
         if proposed_version:
             summary = f"**Proposed version `{proposed_version}`** ({bump} bump from `{base_tag}`)."
@@ -221,7 +261,7 @@ def propose_scheduled_release(
 
 
 def choose_release_version(
-    repository: str, branch: str, proposed_version: str = ""
+    repository: str, branch: str, proposed_version: str = "", *, base_tag: str | None = None
 ) -> tuple[str, str, bool]:
     """Return the version to release, the summary, and whether the release needs approval.
 
@@ -229,7 +269,7 @@ def choose_release_version(
     labels are read from GitHub.
 
     The version is the one proposed by a maintainer or, if none is given, the one computed from the
-    labels of merged PRs since the highest release tag in the history of HEAD. It is empty if
+    labels of merged PRs since the highest release tag on the main line of HEAD. It is empty if
     this run should not release anything, and the summary explains why.
 
     Parameters
@@ -241,6 +281,9 @@ def choose_release_version(
     proposed_version : str
         Version entered by a maintainer, such as "1.2.0", or an empty string to compute it from PR
         labels. Defaults to an empty string.
+    base_tag : str | None
+        Highest release tag on the first-parent history of HEAD, or an empty string before the first
+        release. If omitted, look it up in the checkout.
 
     Returns
     -------
@@ -254,7 +297,8 @@ def choose_release_version(
         release tag, or if no version is proposed and any PR has conflicting labels or no release
         label. Requesting the same version again on the tagged commit skips the release.
     """
-    base_tag = get_highest_release_tag("HEAD")
+    if base_tag is None:
+        base_tag = get_highest_release_tag("HEAD")
     commit_range = f"{base_tag}..HEAD" if base_tag else "HEAD"
     # List commits since last release, newest first. For merged branches, list only merge commits.
     commits = subprocess.check_output(
@@ -263,8 +307,7 @@ def choose_release_version(
     # Don't propose a release when no previous release exists and a version is not proposed
     if not base_tag and not proposed_version:
         summary = (
-            "No version is proposed and no vX.Y.Z release tag was found in the history of "
-            f"`{branch}`.\n"
+            f"No version is proposed and no vX.Y.Z release tag was found on `{branch}`.\n"
             f"To make the first release, run **Weekly release** manually from "
             f"`{branch}` with version `{FIRST_VERSION}`."
         )
@@ -282,7 +325,7 @@ def choose_release_version(
     print(f"Looking up merged PRs for {len(commits)} commits on {branch}.", flush=True)
     # map each merge commit to its merged PRs
     prs_by_sha = fetch_merged_prs(repository, branch, pr_nums=len(commits))
-    # fetch PRs for commits that are not merge commits, add them to prs_by_sha
+    # fetch PRs for commits not found above, add them to prs_by_sha
     for commit in commits:
         if commit not in prs_by_sha:
             prs_by_sha[commit] = fetch_prs_for_commit(repository, branch, commit)
@@ -312,8 +355,59 @@ def choose_release_version(
         if not proposed_version:
             return "", summary, changes_require_approval
 
-    # check for aproval now that changes are known
+    # check for approval now that changes are known
     requires_approval = is_version_approval_required(
         proposed_version, base_tag, changes_require_approval=changes_require_approval
     )
     return proposed_version, summary, requires_approval
+
+
+if __name__ == "__main__":
+    # With --latest-tag, only print the highest release tag.
+    if len(sys.argv) in (2, 3) and sys.argv[1] == "--latest-tag":
+        ref = sys.argv[2] if len(sys.argv) == 3 else None
+        print(get_highest_release_tag(ref))
+        sys.exit(0)
+    if sys.argv[1:]:
+        sys.exit("Usage: release_plan.py [--latest-tag [REF]]")
+
+    # Read the settings passed by the workflow.
+    branch = os.environ["DEFAULT_BRANCH"]
+    if os.environ["GITHUB_REF"] != f"refs/heads/{branch}":
+        sys.exit(f"Releases run only from {branch}.")
+    repository = os.environ["GITHUB_REPOSITORY"]
+    proposed_version = os.environ.get("PROPOSED_VERSION", "")
+    # use github actions summary page for workflow summary output
+    summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+    # use github actions output file for later workflow jobs
+    output_path = Path(os.environ["GITHUB_OUTPUT"])
+
+    # get the highest release tag on the main line of HEAD
+    base_tag = get_highest_release_tag("HEAD")
+
+    # Choose the version to release, and check that it is not already tagged.
+    try:
+        version, summary, requires_approval = choose_release_version(
+            repository, branch, proposed_version, base_tag=base_tag
+        )
+        # Tag names are shared by the whole repository.
+        if version and subprocess.check_output(["git", "tag", "--list", f"v{version}"], text=True):
+            raise ValueError(
+                f"Tag v{version} already exists. "
+                "Run Weekly release manually with a higher version or delete the existing tag."
+            )
+    except ValueError as error:
+        with summary_path.open("a") as file:
+            print(error, file=file)
+        sys.exit(str(error))
+
+    # Write the decision to the job log and the GitHub Actions summary.
+    print(summary)
+    with summary_path.open("a") as file:
+        print(summary, file=file)
+
+    # Write the outputs used by later workflow jobs.
+    with output_path.open("a") as file:
+        print(f"base_tag={base_tag}", file=file)
+        print(f"version={version}", file=file)
+        print(f"requires_approval={str(requires_approval).lower()}", file=file)
