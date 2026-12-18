@@ -1,0 +1,100 @@
+name: Publish PyPI distributions and GitHub Release
+
+on:
+  # Run on pushes of stable vX.Y.Z release tags.
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+
+concurrency:
+  group: publish-tag-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate-tag:
+    # Only run for theochem repository and when a new tag is pushed or manually triggered
+    if: github.repository_owner == 'theochem' && (github.event_name != 'push' || github.event.created)
+    runs-on: ubuntu-24.04
+    outputs:
+      # get the version from step with id "tag" and pass it to downstream jobs
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - id: tag
+        name: Check the release tag
+        shell: bash
+        run: |
+          number='(0|[1-9][0-9]*)'
+          pattern="^v${number}[.]${number}[.]${number}$"
+          if [[ "$GITHUB_REF_TYPE" != tag || ! "$GITHUB_REF_NAME" =~ $pattern ]]; then
+            echo "Select a stable vX.Y.Z tag to publish." >&2
+            exit 1
+          fi
+          # append "version=X.Y.Z" to the output file
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the tag is on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        shell: bash
+        run: |
+          # --first-parent skips the commits of merged branches
+          main_line=$(git rev-list --first-parent "origin/$DEFAULT_BRANCH")
+          if ! grep -qx "$(git rev-parse HEAD)" <<< "$main_line"; then
+            echo "$GITHUB_REF_NAME is not on a commit made on $DEFAULT_BRANCH, so it is not published." >&2
+            exit 1
+          fi
+
+  build:
+    needs: validate-tag
+    uses: ./.github/workflows/build-test-distributions.yml
+    with:
+      version: ${{ needs.validate-tag.outputs.version }}
+      use_tag_version: true
+
+  tests:
+    needs: validate-tag
+    uses: ./.github/workflows/tests.yml
+
+  publish:
+    needs: [build, tests]
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Publish tested distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Attach distributions and publish release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" > /dev/null; then
+            gh release create "$TAG" --verify-tag --draft --title "$TAG" --generate-notes
+          fi
+          # upload even to a published release, so it always has the files published to PyPI
+          gh release upload "$TAG" dist/* --clobber
+          gh release edit "$TAG" --draft=false

@@ -1,0 +1,139 @@
+name: Weekly release
+
+on:
+  schedule:
+    - cron: "17 9 * * 1"  # Mondays at 09:17 UTC
+  workflow_dispatch:
+    # if the workflow is manually triggered, the user must provide a version to release
+    inputs:
+      version:
+        description: "Reviewed release version (0.1.0 for the first release)"
+        required: true
+        type: string
+
+concurrency:
+  group: weekly-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # Choose the version to release, and decide whether it needs approval.
+  plan:
+    # Don't run in forks.
+    if: github.repository_owner == 'theochem'
+    runs-on: ubuntu-24.04
+    env:
+      PROPOSED_VERSION: ${{ inputs.version }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      base_tag: ${{ steps.plan.outputs.base_tag }}
+      requires_approval: ${{ steps.plan.outputs.requires_approval }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        name: Plan release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Get the default branch, because the script only releases from it.
+          DEFAULT_BRANCH=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.default_branch')
+          export DEFAULT_BRANCH
+          python3 .github/scripts/release_plan.py
+
+  tests:
+    needs: plan
+    # if the plan job did not propose a release, skip the tests job
+    if: needs.plan.outputs.version != ''
+    uses: ./.github/workflows/tests.yml
+
+  # Wait for a maintainer if the plan requires approval: for a major version, a breaking PR, or
+  # commits without a merged PR in a scheduled run.
+  approve:
+    name: Review release plan
+    needs: [plan, tests]
+    # Run this job if:
+    # - the run was not cancelled (without this, GitHub skips the job when the tests are skipped)
+    # - the plan requires approval
+    # - the tests passed, or were skipped because there is no version to release
+    if: >-
+      ${{ !cancelled() &&
+          needs.plan.outputs.requires_approval == 'true' &&
+          (needs.tests.result == 'success' || needs.tests.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    # Pause here until a reviewer in the release-approval environment approves.
+    environment: release-approval
+    steps:
+      # This runs only after approval. A job needs at least one step, and GitHub itself records who
+      # approved and when.
+      - name: Confirm the approval
+        run: echo "The release plan was approved." >> "$GITHUB_STEP_SUMMARY"
+
+  # Tag the tested commit with the new version.
+  tag:
+    needs: [plan, tests, approve]
+    # Run this job if:
+    # - the run was not cancelled (without this, GitHub skips the job when approve is skipped)
+    # - there is a version to release
+    # - the tests passed
+    # - the plan does not require approval, or a reviewer approved it
+    if: >-
+      ${{ !cancelled() &&
+          needs.plan.outputs.version != '' &&
+          needs.tests.result == 'success' &&
+          (needs.plan.outputs.requires_approval == 'false' || needs.approve.result == 'success') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write  # needed to push the tag
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Tag the tested commit
+        env:
+          TAG: v${{ needs.plan.outputs.version }}
+          BASE_TAG: ${{ needs.plan.outputs.base_tag }}
+        run: |
+          git fetch --tags origin "$GITHUB_REF"
+          main_line=$(git rev-list --first-parent FETCH_HEAD)
+          # check if GITHUB_SHA (tested commit at the time of the plan) is still on the default
+          # branch, protects against force push after the plan
+          if ! grep -qx "$GITHUB_SHA" <<< "$main_line"; then
+            echo "The tested commit $GITHUB_SHA is no longer on the default branch." >&2
+            exit 1
+          fi
+          # Stop if any version was released since the plan.
+          latest_tag=$(python3 .github/scripts/release_plan.py --latest-tag FETCH_HEAD)
+          if [[ "$latest_tag" != "$BASE_TAG" ]]; then
+            echo "The release base changed from '$BASE_TAG' to '$latest_tag'." >&2
+            echo "If $TAG points to $GITHUB_SHA, check for a publisher run on that tag." >&2
+            echo "If none exists, run the following command from the repository:" >&2
+            echo "  gh workflow run publish.yml --ref $TAG" >&2
+            echo "If the tag is missing or points elsewhere, start a new Weekly release run on the default branch." >&2
+            exit 1
+          fi
+          git push origin "$GITHUB_SHA:refs/tags/$TAG"
+
+  # Start the publishing workflow. GitHub doesn't start it for a tag pushed by this workflow.
+  dispatch:
+    needs: [plan, tag]
+    # Run this job if the tag was pushed. Without !cancelled(), GitHub skips the job when approve is
+    # skipped.
+    if: ${{ !cancelled() && needs.tag.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write  # needed to start another workflow
+    steps:
+      - name: Start the publisher on the new tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.plan.outputs.version }}
+        run: gh workflow run publish.yml --ref "$TAG"

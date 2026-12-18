@@ -1,8 +1,11 @@
 name: Tests
 
 on:
+  # branch pushes only; the publisher runs these tests for release tags
   push:
+    branches: ["**"]
   pull_request:
+  workflow_call:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
